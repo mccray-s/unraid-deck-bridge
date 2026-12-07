@@ -1,3 +1,6 @@
+###2026.12.07
+- Fix: Stop Bridge's background checks from adding recurring emhttpd 404 entries to the system log.
+
 ###2026.11.16
 - Add: Check for Unraid plugin updates, update plugins individually or in batches, and view progress, results, and logs for each plugin.
 - Add: Browse the Unraid host in read-only mode and select files or directories to mount when creating Docker containers.
