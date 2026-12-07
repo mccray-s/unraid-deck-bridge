@@ -46,9 +46,12 @@ async function fixture(t) {
     schemaError: false,
     validationErrors: null,
     blocked: false,
+    webStatus: 200,
+    webPartial: false,
     oversized: false,
     queries: 0,
-    webCalls: 0,
+    webConnections: 0,
+    webRequests: 0,
   };
   const record = (pid, exe, args, start = '100', environment = '') => {
     const base = path.join(options.procRoot, String(pid));
@@ -75,6 +78,7 @@ async function fixture(t) {
   async function serve(socket, handler) {
     const server = http.createServer(handler);
     server.on('connection', (connection) => {
+      if (socket === options.emhttpSocket) state.webConnections++;
       sockets.add(connection);
       connection.on('close', () => sockets.delete(connection));
     });
@@ -89,14 +93,22 @@ async function fixture(t) {
     );
     fs.rmSync(root, { recursive: true, force: true });
   });
-  await serve(options.emhttpSocket, (req, res) => {
-    state.webCalls++;
+  await serve(options.emhttpSocket, async (req, res) => {
+    state.webRequests++;
     assert.equal(req.method, 'GET');
-    assert.equal(req.url, '/');
-    if (!state.blocked) {
-      res.writeHead(404);
-      res.end('Not found');
+    assert.equal(req.url, '/logging.htm');
+    let size = 0;
+    for await (const chunk of req) size += chunk.length;
+    assert.equal(size, 0);
+    if (state.blocked) return;
+    if (state.webPartial) {
+      res.writeHead(200, { 'content-length': 16 });
+      res.write('partial');
+      res.socket.end();
+      return;
     }
+    res.writeHead(state.webStatus);
+    res.end('fixture page');
   });
   await serve(options.apiSocket, async (req, res) => {
     state.queries++;
@@ -340,7 +352,30 @@ test('HTTP200 GraphQL is insufficient while emhttp is blocked', async (t) => {
   const result = await inspectRuntime(f.options);
   assert.equal(result.ready, false);
   assert.equal(result.adapter, 'unknown');
+  assert.equal(f.state.webConnections, 1);
   assert.equal(f.state.queries, 0);
+});
+
+test('runtime readiness requires a complete HTTP 200 emhttp response', async (t) => {
+  const f = await fixture(t);
+  for (const webStatus of [302, 404, 500]) {
+    f.state.webStatus = webStatus;
+    const result = await inspectRuntime(f.options);
+    assert.equal(result.ready, false);
+    assert.equal(result.code, 'EMHTTP_UNAVAILABLE');
+  }
+  f.state.webStatus = 200;
+  f.state.webPartial = true;
+  const interrupted = await inspectRuntime(f.options);
+  assert.equal(interrupted.ready, false);
+  assert.equal(interrupted.adapter, 'unknown');
+  assert.equal(f.state.webRequests, 4);
+  assert.equal(f.state.queries, 0);
+
+  f.state.webPartial = false;
+  assert.equal((await inspectRuntime(f.options)).ready, true);
+  assert.equal(f.state.webRequests, 5);
+  assert.equal(f.state.queries, 2);
 });
 
 test('exact boot and API control commands block readiness, substring lookalikes do not', async (t) => {
@@ -594,7 +629,7 @@ test('initial pause is bounded by the total startup deadline', async (t) => {
   assert.equal(f.state.queries, 0);
 });
 
-test('CLI exit codes preserve reload decisions and health requirements', async (t) => {
+async function cliFixture(t) {
   const f = await fixture(t);
   let source = fs.readFileSync(
     new URL('../packaging/api-runtime.mjs', import.meta.url),
@@ -651,6 +686,37 @@ test('CLI exit codes preserve reload decisions and health requirements', async (
     assert.ok(!output.includes(f.secret));
     return { code, output };
   };
+  return { ...f, run, log };
+}
+
+test('CLI observes loaded, different, missing and unknown without an emhttp connection', async (t) => {
+  const f = await cliFixture(t);
+  f.state.blocked = true;
+  assert.deepEqual(await f.run('observe-loaded'), { code: 0, output: '' });
+  f.state.version = '0.1.1';
+  assert.deepEqual(await f.run('observe-loaded'), { code: 10, output: '' });
+  f.state.loaded = false;
+  assert.deepEqual(await f.run('observe-loaded'), { code: 10, output: '' });
+  f.state.auth = false;
+  assert.deepEqual(await f.run('observe-loaded'), { code: 75, output: '' });
+  f.state.auth = true;
+  f.state.loaded = true;
+  f.state.version = '2026.10.29a';
+  f.state.onQuery = () =>
+    f.record(
+      11,
+      '/usr/local/bin/node',
+      ['node /usr/local/unraid-api/dist/main.js'],
+      '101',
+    );
+  assert.deepEqual(await f.run('observe-loaded'), { code: 75, output: '' });
+  assert.equal(f.state.webConnections, 0);
+  assert.equal(fs.existsSync(f.log), false);
+});
+
+test('CLI exit codes preserve reload decisions and health requirements', async (t) => {
+  const f = await cliFixture(t);
+  const { run, log } = f;
   assert.equal((await run('core')).code, 0);
   assert.equal((await run('loaded')).code, 0);
   assert.equal((await run('health')).code, 0);
@@ -718,4 +784,11 @@ test('CLI exit codes preserve reload decisions and health requirements', async (
   assert.equal((await run('decision')).code, 0);
   f.state.auth = false;
   assert.equal((await run('decision')).code, 75);
+  f.state.auth = true;
+  f.state.webStatus = 404;
+  const { queries, webRequests } = f.state;
+  for (const command of ['ready', 'loaded', 'decision', 'health'])
+    assert.equal((await run(command)).code, 75);
+  assert.equal(f.state.queries, queries);
+  assert.equal(f.state.webRequests, webRequests + 4);
 });

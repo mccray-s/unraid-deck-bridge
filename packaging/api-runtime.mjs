@@ -244,12 +244,13 @@ function request(options, socketPath, route, headers = {}, body) {
           else chunks.push(chunk);
         });
         res.on('error', () => reject(failure('HTTP_UNAVAILABLE')));
-        res.on('end', () =>
+        res.on('end', () => {
+          if (!res.complete) return reject(failure('HTTP_UNAVAILABLE'));
           resolve({
             status: res.statusCode,
             body: Buffer.concat(chunks).toString('utf8'),
-          }),
-        );
+          });
+        });
       },
     );
     const timer = setTimeout(
@@ -313,7 +314,7 @@ export async function inspectCore(input = {}) {
     return { healthy: false, code: 'CORE_UNKNOWN' };
   }
 }
-export async function inspectRuntime(input = {}) {
+async function inspectAdapter(input, requireEmhttpResponse) {
   const options = settings(input);
   let identity = null;
   let version;
@@ -323,10 +324,11 @@ export async function inspectRuntime(input = {}) {
     const before = snapshot(options);
     identity = before.identity;
     const credential = token(options, before.api);
-    const web = await request(options, options.emhttpSocket, '/');
-    check(options.valid);
-    if (![200, 302, 404].includes(web.status))
-      throw failure('EMHTTP_UNAVAILABLE');
+    if (requireEmhttpResponse) {
+      const web = await request(options, options.emhttpSocket, '/logging.htm');
+      check(options.valid);
+      if (web.status !== 200) throw failure('EMHTTP_UNAVAILABLE');
+    }
     // Ordinary queries also work when the host disables schema introspection.
     const user = await graphql(options, credential, '{ me { name } }');
     check(options.valid);
@@ -344,7 +346,6 @@ export async function inspectRuntime(input = {}) {
       throw failure('API_PROCESS_CHANGED');
     if (data === null)
       return {
-        ready: true,
         identity,
         expectedVersion: version,
         adapter: 'missing',
@@ -359,7 +360,6 @@ export async function inspectRuntime(input = {}) {
       throw failure('ADAPTER_UNKNOWN');
     const adapter = info.version === version ? 'current' : 'different';
     return {
-      ready: true,
       expectedVersion: version,
       loadedVersion: info.version,
       identity,
@@ -383,13 +383,19 @@ export async function inspectRuntime(input = {}) {
       'ADAPTER_UNKNOWN',
     ];
     return {
-      ready: false,
       ...(version ? { expectedVersion: version } : {}),
       identity,
       adapter: 'unknown',
       code: known.includes(error.code) ? error.code : 'RUNTIME_UNKNOWN',
     };
   }
+}
+export function inspectLoadedAdapter(input = {}) {
+  return inspectAdapter(input, false);
+}
+export async function inspectRuntime(input = {}) {
+  const result = await inspectAdapter(input, true);
+  return { ready: result.adapter !== 'unknown', ...result };
 }
 export async function waitForApi({
   valid = () => true,
@@ -430,12 +436,19 @@ export async function waitForApi({
   }
   throw failure('API_STARTUP_TIMEOUT');
 }
+function loadedExitCode(adapter) {
+  if (adapter === 'current') return 0;
+  if (adapter === 'missing' || adapter === 'different') return 10;
+  return 75;
+}
 async function cli(command) {
   if (command === 'core') return (await inspectCore()).healthy ? 0 : 75;
   if (command === 'wait') {
     await waitForApi();
     return 0;
   }
+  if (command === 'observe-loaded')
+    return loadedExitCode((await inspectLoadedAdapter()).adapter);
   if (!['ready', 'loaded', 'decision', 'health', 'inspect'].includes(command))
     return 64;
   const result = await inspectRuntime();
@@ -466,9 +479,8 @@ async function cli(command) {
     return result.ready ? 0 : 75;
   }
   if (command === 'ready') return result.ready ? 0 : 75;
-  if (!result.ready || result.adapter === 'unknown') return 75;
   if (command === 'loaded' || command === 'decision')
-    return result.adapter === 'current' ? 0 : 10;
+    return loadedExitCode(result.adapter);
   return result.adapter === 'current' &&
     result.coreOnline &&
     result.compatible &&

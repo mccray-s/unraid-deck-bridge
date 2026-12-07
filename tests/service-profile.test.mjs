@@ -142,6 +142,55 @@ test('supervisor stops instead of restarting Core after registration disappears'
     'started\n',
   );
 });
+test('new supervisor keeps the old Core running without legacy observation or repair', (t) => {
+  const f = supervisorFixture(t);
+  fs.mkdirSync(path.join(f.root, 'run'));
+  write(
+    path.join(f.release, 'deck-bridge-core'),
+    [
+      '#!/bin/sh',
+      `trap 'echo core-stopped >> "$CALLS"; exit 0' TERM`,
+      'echo core-started >> "$CALLS"',
+      'while :; do /bin/sleep 0.03; done',
+      '',
+    ].join('\n'),
+    0o755,
+  );
+  write(
+    path.join(f.release, 'api-runtime.mjs'),
+    `
+      import fs from 'node:fs';
+      const command = process.argv[2];
+      fs.appendFileSync(process.env.CALLS, command + '\\n');
+      const observations = fs.readFileSync(process.env.CALLS, 'utf8')
+        .split('\\n')
+        .filter((call) => call === 'observe-loaded');
+      if (observations.length === 2)
+        fs.rmSync(process.env.REGISTERED, { force: true });
+      process.exitCode = command === 'loaded' ? 10 : 64;
+    `,
+  );
+  write(
+    path.join(f.release, 'post-install.mjs'),
+    "import fs from 'node:fs'; fs.appendFileSync(process.env.CALLS, 'repair-allowed\\n');",
+  );
+  write(
+    path.join(f.release, 'repair.sh'),
+    '#!/bin/sh\necho repair >> "$CALLS"\n',
+  );
+  const result = f.run('supervise');
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const calls = fs
+    .readFileSync(path.join(f.root, 'calls'), 'utf8')
+    .trim()
+    .split('\n');
+  assert.deepEqual(calls.sort(), [
+    'core-started',
+    'core-stopped',
+    'observe-loaded',
+    'observe-loaded',
+  ]);
+});
 for (const [osVersion, apiVersion, expected] of [
   ['7.2.4', '4.25.3', 'DOCKERMAN_CLASSIC_NETWORK'],
   ['7.4.0-rc.2', '4.37.9-beta.1', 'DOCKERMAN_ENDPOINT_NETWORK'],
