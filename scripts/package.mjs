@@ -125,6 +125,7 @@ function validateCoreELF(data) {
 const adapterFiles = [
   'index.js',
   'runtime.types.js',
+  'vpn.js',
   'configuration-feedback.js',
   'core-client.js',
   'check-host.js',

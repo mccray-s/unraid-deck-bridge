@@ -11,6 +11,13 @@
     }
   ],
   "paths": {
+    "/vpn/status": {
+      "get": {
+        "description": "Read configured VPN Manager tunnels and sanitized WireGuard peer metrics. Requires NETWORK READ_ANY through Bridge.",
+        "parameters": [{"$ref":"#/components/parameters/BridgeActor"}],
+        "responses": {"200":{"description":"WireGuard snapshot","content":{"application/json":{"schema":{"$ref":"#/components/schemas/WireGuardSnapshot"}}}},"default":{"description":"Redacted error; VPN_SAMPLE_UNAVAILABLE for failed or inconsistent sampling, or UNAUTHENTICATED for a missing actor.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorResponse"}}}}}
+      }
+    },
     "/docker/update-access": {
       "get": {
         "description": "Docker-only access probe; Engine ping is bounded to two seconds. The adapter supplies the current authenticated principalId, never a task creator.",
@@ -1609,6 +1616,21 @@
       "UpdateError": {"description":"Stable domain code and redacted message, never raw Registry errors, token, credentials or configuration. Includes TEMPLATE_MISSING, TEMPLATE_IMAGE_MISMATCH, ENGINE_IMAGE_DEFAULTS_CHANGED, IMAGE_DEFAULTS_UNSUPPORTED, UPDATE_TARGET_CHANGED, REGISTRY_AUTH_REQUIRED, REGISTRY_RATE_LIMITED, REGISTRY_UNAVAILABLE, REGISTRY_UNSUPPORTED, PLATFORM_UNAVAILABLE, CHECK_EXPIRED and CURSOR_EXPIRED. IMAGE_DEFAULTS_UNSUPPORTED preserves verified CURRENT/AVAILABLE image identity but refuses container recreation (canUpdate=false).","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorResponse"}}}}
     },
     "schemas": {
+      "WireGuardSnapshot": {
+        "type": "object", "additionalProperties": false,
+        "required": ["collectedAt", "tunnels"],
+        "properties": {"collectedAt":{"type":"string","format":"date-time"},"tunnels":{"type":"array","items":{"$ref":"#/components/schemas/WireGuardTunnel"}}}
+      },
+      "WireGuardTunnel": {
+        "type": "object", "additionalProperties": false,
+        "required": ["name","active","generation","peers"],
+        "properties": {"name":{"type":"string"},"active":{"type":"boolean"},"generation":{"type":"string"},"peers":{"type":"array","items":{"$ref":"#/components/schemas/WireGuardPeer"}}}
+      },
+      "WireGuardPeer": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id","name","receivedBytes","sentBytes","lastHandshakeAt"],
+        "properties": {"id":{"type":"string"},"name":{"type":"string"},"receivedBytes":{"type":["string","null"],"pattern":"^[0-9]+$"},"sentBytes":{"type":["string","null"],"pattern":"^[0-9]+$"},"lastHandshakeAt":{"type":["string","null"],"format":"date-time"}}
+      },
       "DockerUpdateAccess": {
         "type":"object","additionalProperties":false,
         "required":["principalId","coreOnline","dockerAvailable","capabilities"],

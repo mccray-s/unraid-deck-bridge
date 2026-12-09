@@ -296,6 +296,7 @@ test('archive has only authenticated release members and deterministic metadata'
     ...[
       'index.js',
       'runtime.types.js',
+      'vpn.js',
       'configuration-feedback.js',
       'core-client.js',
       'check-host.js',

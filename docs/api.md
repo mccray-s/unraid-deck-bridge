@@ -27,12 +27,17 @@ Namespace access requires an authenticated identity; individual fields require t
 | `plugins.installed`; `plugins.prepareUninstall`, `uninstall` | CONFIG / READ_ANY; DELETE_ANY |
 | `array.status`; array previews and controls | ARRAY / READ_ANY; UPDATE_ANY |
 | `operations.docker/system/plugins/array` and corresponding subscriptions | DOCKER / OS / CONFIG / ARRAY, respectively, with READ_ANY |
+| `vpn.status` and root subscription `deckBridgeVPNMetrics` | NETWORK / READ_ANY |
 
 All paths in the table except subscriptions are under `deckBridge`. Query and mutation namespaces are distinct. Task reads cannot bypass another domain's permissions. Docker READ_ANY permits access to sanitized Docker tasks created by other users; `byRequestId` lookup is scoped to the current identity. Plans and cancellation are bound to their creating identity.
 
 Read successful capability responses before offering actions. Relevant capabilities include `docker.engineEdit`, `docker.configurationFeedback`, `docker.cancel`, `docker.templateManagementRead`, `docker.templateAdopt`, `docker.templateReplace`, `plugins.uninstall`, `array.parity.read`, and `array.parity.control`. A read capability is not write permission, and schema visibility alone does not prove the host supports an action. `docker.updateAccess` allows Docker-only availability checks without ME permission.
 
 An offline service, permission error, transport failure, or unknown mutation outcome is **not** evidence that a capability is absent. Do not use these failures to trigger an alternate write API. `liveExecutionVerified=false`, where returned, must not be presented as verified live execution.
+
+`vpn.status` reads saved configurations from Unraid VPN Manager, including disabled tunnels. It returns an empty tunnel list when nothing has been saved. Peer counters are decimal strings to preserve 64-bit precision; missing runtime values and handshakes are null. Configuration text, keys, endpoints, and command output stay on the server.
+
+`deckBridgeVPNMetrics` shares one sample about every two seconds across active subscriptions. Each subscriber retains only its newest pending sample. A failed or inconsistent acquisition yields `available: false` and no tunnel data. The last subscriber leaving stops polling and cancels an in-progress acquisition unless a status query is still using it. VPN monitoring does not depend on Docker.
 
 `docker.hostPaths` is an optional read-only query for new-container bind sources. The `docker.hostPaths` capability signals support. An omitted path starts at the configured AppData directory, then at `/mnt/user` or `/` if the preceding location is absent. Every request lists one level of the host filesystem. `kind` defaults to `DIRECTORIES`, and also accepts `FILES` (regular files) or `ALL`. `first` defaults to 100 and accepts 1–200. Continue with `nextCursor`, the returned absolute `path`, and the same filter. Directory entries may change between pages. The query exposes names, paths, and kinds, and performs no filesystem writes or file content reads. API keys with Docker create permission can enumerate accessible host paths; keys restricted to Docker read cannot.
 

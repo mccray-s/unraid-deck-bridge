@@ -53,6 +53,7 @@ function register(source) {
   for (const file of [
     'index.js',
     'runtime.types.js',
+    'vpn.js',
     'configuration-feedback.js',
     'core-client.js',
     'check-host.js',
@@ -135,6 +136,7 @@ else if (cmd === 'check') {
   for (const file of [
     'index.js',
     'runtime.types.js',
+    'vpn.js',
     'configuration-feedback.js',
     'core-client.js',
     'check-host.js',

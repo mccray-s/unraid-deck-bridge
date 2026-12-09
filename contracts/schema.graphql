@@ -1,3 +1,28 @@
+type DeckBridgeVPNPeer {
+  id: String!
+  name: String!
+  receivedBytes: String
+  sentBytes: String
+  lastHandshakeAt: String
+}
+
+type DeckBridgeVPNTunnel {
+  name: String!
+  active: Boolean!
+  generation: String!
+  peers: [DeckBridgeVPNPeer!]!
+}
+
+type DeckBridgeVPNSnapshot {
+  available: Boolean!
+  collectedAt: String
+  tunnels: [DeckBridgeVPNTunnel!]!
+}
+
+type DeckBridgeVPNQueries {
+  status: DeckBridgeVPNSnapshot!
+}
+
 type DeckBridgeHealthcheck {
   test: [String!]
   interval: Float
@@ -505,6 +530,7 @@ type DeckBridgeCreationDefaults {
 }
 
 type DeckBridgeQueries {
+  vpn: DeckBridgeVPNQueries!
   system: DeckBridgeSystemQueries!
   plugins: DeckBridgePluginQueries!
   array: DeckBridgeArrayQueries!
@@ -908,6 +934,7 @@ type Mutation {
 }
 
 type Subscription {
+  deckBridgeVPNMetrics: DeckBridgeVPNSnapshot!
   deckBridgeDockerUpdateCheckEvents(id: String!, after: Int! = 0): DeckBridgeUpdateCheckEvent!
   deckBridgeDockerImageUpdateBatchEvents(id: String!, after: Int! = 0): DeckBridgeImageUpdateBatchEvent!
   deckBridgeDockerOperationEvents(id: String!, after: Int! = 0): DeckBridgeEvent!

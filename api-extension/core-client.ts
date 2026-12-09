@@ -33,10 +33,19 @@ export async function callCore<T = any>(
   actor: string,
   path: string,
   body?: unknown,
+  timeout = 25000,
+  signal?: AbortSignal,
 ): Promise<T> {
   return new Promise((resolve, reject) => {
-    const req = request(actor, path, body);
-    req.setTimeout(25000, () => req.destroy(new Error('timeout')));
+    const req = request(actor, path, body, signal);
+    const expire = () => req.destroy(new Error('timeout'));
+    if (signal) {
+      // A sample deadline also covers connection setup and a slow response body.
+      const deadline = setTimeout(expire, timeout);
+      req.once('close', () => clearTimeout(deadline));
+    } else {
+      req.setTimeout(timeout, expire);
+    }
     req.on('error', () =>
       reject(
         new GraphQLError(
@@ -147,7 +156,7 @@ export async function callUpdateCore<T = any>(
   }
 }
 // Interrupt pending I/O before queuing generator completion.
-function cancellableEvents<T>(
+export function cancellableEvents<T>(
   create: (signal: AbortSignal) => AsyncGenerator<T>,
 ): AsyncGenerator<T> {
   const controller = new AbortController();
