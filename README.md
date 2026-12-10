@@ -12,6 +12,7 @@ Unraid® is a registered trademark of Lime Technology, Inc. This application is 
 - Import URL, XML, or local User/Default templates; explicitly adopt containers or reinstall from a selected User template.
 - Check image updates, update individual containers or batches, restart containers, and cancel eligible Docker tasks.
 - Query Docker networks, runtime information, creation defaults, and host devices.
+- Monitor Unraid’s built-in WireGuard VPN in read-only mode, including tunnel status, per-peer traffic counters, and latest handshake times (Bridge `2026.12.10` or later).
 - Browse host files and directories in read-only mode when choosing Docker mount paths for a new container (Bridge `2026.11.16` or later).
 - Check for updates to installed Unraid plugins, update supported plugins individually or in batches, and view per-plugin progress, results, and logs (Bridge `2026.11.16` or later).
 - Preview and execute shutdown, reboot, supported plugin removal, array start/stop, and parity-check controls.
@@ -28,6 +29,12 @@ See the [API reference](docs/api.md). Host support is defined by the [compatibil
 
 ## Installation
 
+### Install from Community Applications
+
+In the Unraid Web UI, open **Apps**, search for **Deck Bridge for Unraid**, and click **Install**.
+
+### Install manually
+
 1. Open your Unraid Web UI and go to the **Plugins** tab.
 2. Select the **Install Plugin** tab.
 3. Paste the following URL into the text field:
@@ -35,7 +42,8 @@ See the [API reference](docs/api.md). Host support is defined by the [compatibil
    https://raw.githubusercontent.com/mccray-s/unraid-deck-bridge/main/unraid-deck-bridge.plg
    ```
 4. Click **Install** and wait for installation to finish.
-5. Open **Unraid Deck**, select the server, and refresh **Settings → Unraid Deck Bridge**. Confirm that its status is **Available**. If the API restart interrupts the connection, reconnect first.
+
+After installing, open **Unraid Deck**, select the server, and refresh **Settings → Unraid Deck Bridge**. Confirm that its status is **Available**. If the API restart interrupts the connection, reconnect first.
 
 The installer downloads and verifies the matching release package automatically. Plugin registration alone does not confirm activation; resolve any installation or availability error before using management controls.
 

@@ -12,6 +12,7 @@ Unraid® is a registered trademark of Lime Technology, Inc. This application is 
 - 导入 URL、XML、本地 User/Default 模板，显式接管容器或从选定 User 模板重装。
 - 检查镜像更新，执行单项或批量更新、重启容器，取消符合条件的 Docker 任务。
 - 查询 Docker 网络、运行环境、创建默认值和宿主设备。
+- 只读监控 Unraid 内置 WireGuard VPN，查看隧道状态、各客户端的累计收发流量和最近握手时间（需要 Bridge `2026.12.10` 或更新版本）。
 - 创建 Docker 容器时，以只读方式浏览主机文件和目录，选择挂载路径（需要 Bridge `2026.11.16` 或更新版本）。
 - 检查已安装的 Unraid 插件是否有可用更新，单独或批量更新受支持的插件，并查看每个插件的进度、结果和日志（需要 Bridge `2026.11.16` 或更新版本）。
 - 预览并执行关机、重启、受支持的插件卸载、阵列启停和校验控制。
@@ -28,6 +29,12 @@ Unraid® is a registered trademark of Lime Technology, Inc. This application is 
 
 ## 安装
 
+### 通过 Community Applications 安装
+
+在 Unraid WebUI 中打开 **Apps（应用）**，搜索 **Deck Bridge for Unraid**，点击 **Install（安装）**。
+
+### 手动安装
+
 1. 打开 Unraid WebUI，进入 **Plugins（插件）**。
 2. 选择 **Install Plugin（安装插件）**。
 3. 将以下地址粘贴到输入框：
@@ -35,7 +42,8 @@ Unraid® is a registered trademark of Lime Technology, Inc. This application is 
    https://raw.githubusercontent.com/mccray-s/unraid-deck-bridge/main/unraid-deck-bridge.plg
    ```
 4. 点击 **Install（安装）**，等待安装完成。
-5. 打开 **Unraid Deck**，选择对应服务器，在 **设置 → Unraid Deck Bridge** 刷新状态，确认显示 **可用**。如果 API 重启导致连接中断，先重新连接。
+
+安装完成后，打开 **Unraid Deck**，选择对应服务器，在 **设置 → Unraid Deck Bridge** 刷新状态，确认显示 **可用**。如果 API 重启导致连接中断，先重新连接。
 
 安装器会自动下载并校验配套安装包。插件已登记不代表启用已完成；如有安装或可用性错误，先解决问题再使用管理功能。
 
