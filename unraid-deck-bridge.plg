@@ -1,5 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
-<PLUGIN name="unraid-deck-bridge" author="mccray" version="2026.12.07" min="6.12.0" icon="releases/2026.12.07-e6a291cf772a/assets/unraid-deck-bridge.png" pluginURL="https://raw.githubusercontent.com/mccray-s/unraid-deck-bridge/main/unraid-deck-bridge.plg" support="https://github.com/mccray-s/unraid-deck-bridge/issues" project="https://github.com/mccray-s/unraid-deck-bridge"><CHANGES>###2026.12.07
+<PLUGIN name="unraid-deck-bridge" author="mccray" version="2026.12.10" min="6.12.0" icon="releases/2026.12.10-d53cc1a49d43/assets/unraid-deck-bridge.png" pluginURL="https://raw.githubusercontent.com/mccray-s/unraid-deck-bridge/main/unraid-deck-bridge.plg" support="https://github.com/mccray-s/unraid-deck-bridge/issues" project="https://github.com/mccray-s/unraid-deck-bridge"><CHANGES>###2026.12.10
+- Add: Read-only WireGuard VPN monitoring.
+
+###2026.12.07
 - Fix: Stop Bridge's background checks from adding recurring emhttpd 404 entries to the system log.
 
 ###2026.11.16
@@ -38,7 +41,7 @@ for dependency in node unraid-api tar sha256sum flock mktemp install curl mv; do
   command -v "$dependency" &gt;/dev/null || { echo "Bridge requires dependency: $dependency" &gt;&amp;2; exit 1; }
 done
 node -e 'if(process.arch!=="x64")process.exit(1)' || { echo 'Bridge requires Node x64 on Linux x86_64' &gt;&amp;2; exit 1; }
-node --input-type=module - '2026.12.07' &lt;&lt;'BRIDGE_CAPTURE_PLG'
+node --input-type=module - '2026.12.10' &lt;&lt;'BRIDGE_CAPTURE_PLG'
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -223,8 +226,8 @@ try {
   process.exitCode = 1;
 }
 BRIDGE_CAPTURE_PLG
-</INLINE></FILE><FILE Name="/boot/config/plugins/unraid-deck-bridge/packages/2026.12.07-e6a291cf772a.tar.gz" Mode="0600"><URL>https://github.com/mccray-s/unraid-deck-bridge/releases/download/v2026.12.07/unraid-deck-bridge-2026.12.07-linux-amd64.tar.gz</URL><SHA256>e6a291cf772a761b5778d78e052b1b7db08a6ca5e4cd0b41e4112fe989eebc5d</SHA256></FILE><FILE Run="/bin/bash"><INLINE>set -euo pipefail
-echo 'e6a291cf772a761b5778d78e052b1b7db08a6ca5e4cd0b41e4112fe989eebc5d  /boot/config/plugins/unraid-deck-bridge/packages/2026.12.07-e6a291cf772a.tar.gz' | sha256sum -c -
+</INLINE></FILE><FILE Name="/boot/config/plugins/unraid-deck-bridge/packages/2026.12.10-d53cc1a49d43.tar.gz" Mode="0600"><URL>https://github.com/mccray-s/unraid-deck-bridge/releases/download/v2026.12.10/unraid-deck-bridge-2026.12.10-linux-amd64.tar.gz</URL><SHA256>d53cc1a49d43f4c73cd8e251a913037b365f3dfa8cc37d2df61fc3b290375eef</SHA256></FILE><FILE Run="/bin/bash"><INLINE>set -euo pipefail
+echo 'd53cc1a49d43f4c73cd8e251a913037b365f3dfa8cc37d2df61fc3b290375eef  /boot/config/plugins/unraid-deck-bridge/packages/2026.12.10-d53cc1a49d43.tar.gz' | sha256sum -c -
 runtime=/usr/local/emhttp/plugins/unraid-deck-bridge
 node --input-type=module - &lt;&lt;'BRIDGE_PREPARE_LOCK'
 import fs from 'node:fs';
@@ -262,8 +265,8 @@ BRIDGE_PREPARE_LOCK
 mkdir -p "$runtime/releases"
 stage=$(mktemp -d "$runtime/releases/.staging-XXXXXX")
 trap 'if [ -d "$stage" ]; then rm -rf -- "$stage"; fi' EXIT
-tar -xzf '/boot/config/plugins/unraid-deck-bridge/packages/2026.12.07-e6a291cf772a.tar.gz' -C "$stage"
-bash "$stage/install.sh" "$stage" '2026.12.07-e6a291cf772a' '2026.12.07'
+tar -xzf '/boot/config/plugins/unraid-deck-bridge/packages/2026.12.10-d53cc1a49d43.tar.gz' -C "$stage"
+bash "$stage/install.sh" "$stage" '2026.12.10-d53cc1a49d43' '2026.12.10'
 echo 'Package prepared; runtime/API activation pending native plugin registration.'
 </INLINE></FILE><FILE Run="/bin/bash" Method="remove"><INLINE>#!/bin/bash
 set -euo pipefail

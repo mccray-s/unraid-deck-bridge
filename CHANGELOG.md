@@ -1,3 +1,6 @@
+###2026.12.10
+- Add: Read-only WireGuard VPN monitoring.
+
 ###2026.12.07
 - Fix: Stop Bridge's background checks from adding recurring emhttpd 404 entries to the system log.
 
