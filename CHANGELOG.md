@@ -1,3 +1,6 @@
+###2026.12.13a
+- Fix: Clean up leftover removal hooks and prevent errors during plugin installation and updates.
+
 ###2026.12.13
 - Add: Live GPU monitoring for supported NVIDIA, Intel and AMD devices.
 

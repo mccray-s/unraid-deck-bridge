@@ -414,8 +414,12 @@ async function finalize() {
 async function postRemove() {
   if (process.getuid() !== productionUID) throw new Error('Bridge removal requires root');
   const args = process.argv.slice(2);
-  if (args.length !== 3 || args[0] !== 'plugin' || args[1] !== 'remove' || args[2] !== name + '.plg')
-    throw new Error('Invalid Bridge post-remove arguments');
+  // Unraid dispatches every event to every executable post-hook.
+  if (args.length < 3) throw new Error('Invalid Bridge post-remove arguments');
+  if (args[0] !== 'plugin' || args[1] !== 'remove' || args[2] !== name + '.plg') return;
+  // Older managers omit the error argument; current managers pass an empty string on success.
+  if (args.length > 4) throw new Error('Invalid Bridge post-remove arguments');
+  if (args[3]) throw new Error('Native Bridge removal failed; cleanup skipped');
   await finalize();
 }
 // The official manager ignores post-hook exit status. This hook emits explicit

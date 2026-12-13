@@ -242,7 +242,7 @@ async function fixture(
     fs.rmSync(registered, { force: true });
     fs.mkdirSync(path.dirname(archived), { recursive: true });
     fs.renameSync(persistent, archived);
-    const result = invokeHook();
+    const result = invokeHook(['plugin', 'remove', name + '.plg', '']);
     success(result);
     assert.equal(fs.existsSync(archived), false);
     assert.equal(fs.existsSync(hook), false);
@@ -759,14 +759,21 @@ test('hook rejects invalid invocations and reports incomplete matching removal',
   success(f.run());
   write(f.archived, 'archive bytes\n');
   for (const args of [
-    [],
-    ['plugin', 'install', name + '.plg'],
+    ['plugin', 'install', name + '.plg', ''],
+    ['plugin', 'update', name + '.plg', ''],
+    ['plugin', 'check', name + '.plg', ''],
     ['plugin', 'remove', 'other.plg'],
+    ['plugin', 'remove', 'other.plg', 'failed'],
   ]) {
-    assert.notEqual(f.invokeHook(args).status, 0);
+    const result = f.invokeHook(args);
+    success(result);
+    assert.equal(result.stdout + result.stderr, '');
     assert.ok(fs.existsSync(f.hook));
+    assert.equal(fs.readFileSync(f.archived, 'utf8'), 'archive bytes\n');
   }
   for (const args of [
+    [],
+    ['plugin', 'remove', name + '.plg', '', 'extra'],
     ['plugin', 'remove', name + '.plg', 'failed'],
     ['plugin', 'remove', name + '.plg'],
   ]) {
@@ -781,6 +788,17 @@ test('hook rejects invalid invocations and reports incomplete matching removal',
     'dangling registration is still registration',
   );
   fs.unlinkSync(f.registered);
+  // Even with registration gone, a native failure must preserve recovery material.
+  const failed = f.invokeHook([
+    'plugin',
+    'remove',
+    name + '.plg',
+    'private failure',
+  ]);
+  assert.notEqual(failed.status, 0);
+  assert.doesNotMatch(failed.stdout + failed.stderr, /private failure/);
+  assert.ok(fs.existsSync(f.hook));
+  assert.ok(fs.existsSync(f.archived));
   success(f.invokeHook());
   assert.equal(fs.existsSync(f.archived), false);
   assert.equal(fs.existsSync(f.hook), false);

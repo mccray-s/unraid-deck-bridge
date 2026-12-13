@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
+import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
@@ -92,6 +93,28 @@ function fixture(t, mode = 'success', options = {}) {
       .replace('existing.uid !== 0', `existing.uid !== ${process.getuid()}`);
   };
   source = rewrite(source);
+  if (options.removalHook) {
+    const file = path.join(path.dirname(hook), 'unraid-deck-bridge-remove');
+    const bytes = '#!/bin/sh\nexit 1\n';
+    // Stand in for the exact release digest in this isolated host.
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    source = source.replace(
+      'const legacyRemovalHooks = new Set([',
+      "const legacyRemovalHooks = new Set(['" + digest + "',",
+    );
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    const protectedFile = path.join(root, 'protected-hook');
+    write(protectedFile, bytes, 0o755);
+    if (options.removalHook === 'symlink') fs.symlinkSync(protectedFile, file);
+    else if (options.removalHook === 'hardlink')
+      fs.linkSync(protectedFile, file);
+    else
+      write(
+        file,
+        options.removalHook === 'modified' ? bytes + '# modified\n' : bytes,
+        0o755,
+      );
+  }
   // Shorten deadlines, never bypass identity, detach, registration or locking logic.
   for (const name of ['NATIVE_MS', 'COMMIT_MS', 'LOCK_MS'])
     source = source.replace(
@@ -1272,6 +1295,24 @@ test(
     assert.equal(fs.existsSync(f.persisted), false);
   },
 );
+
+for (const removalHook of ['legacy', 'modified', 'symlink', 'hardlink'])
+  test(
+    'schedule only reclaims a verified legacy removal hook: ' + removalHook,
+    { skip: !linux },
+    async (t) => {
+      const f = fixture(t, 'success', { removalHook });
+      await f.scheduled();
+      const file = path.join(path.dirname(f.hook), 'unraid-deck-bridge-remove');
+      assert.equal(fs.existsSync(file), removalHook !== 'legacy');
+      assert.equal(
+        fs.readFileSync(path.join(f.root, 'protected-hook'), 'utf8'),
+        '#!/bin/sh\nexit 1\n',
+      );
+      f.release();
+      assert.equal((await until(f.status, terminal)).state, 'READY');
+    },
+  );
 
 for (const crashHookOnce of [false, true])
   test(

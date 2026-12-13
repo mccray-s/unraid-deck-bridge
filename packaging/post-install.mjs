@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import {
   identity,
   nativeAncestor,
@@ -30,6 +30,50 @@ const LOCK_MS = 30000;
 const API_STARTUP_MS = 300000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const exists = (p) => fs.existsSync(p);
+
+// Exact generated hook bytes for the two legacy removers, with Node in
+// either supported Node location. Do not execute or delete an unknown script.
+const legacyRemovalHooks = new Set([
+  '797a46ff302b18cc5a2b8a7968a944f1efc6f5a57bf1ac220c3d054872f5c2ba',
+  '667ce366b4d3eb378e2214ec1fd25177b162a23a88532088daf6945910bc1371',
+  'e30d5531545b42e460889c1ea9f5b64004b4e398c2f1af921c9d78e2d97d75a8',
+  '10521b7d01af70d1a6e64371cb83e8adefb86dcb068b52439a15361435dbd987',
+]);
+
+function reclaimLegacyRemovalHook(directory) {
+  const file = path.join(directory, 'unraid-deck-bridge-remove');
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (
+    !stat ||
+    !stat.isFile() ||
+    stat.uid !== process.getuid() ||
+    stat.nlink !== 1 ||
+    stat.mode & 0o022 ||
+    stat.size > 16384
+  )
+    return;
+  const fd = fs.openSync(
+    file,
+    fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW | fs.constants.O_NONBLOCK,
+  );
+  try {
+    const opened = fs.fstatSync(fd);
+    if (opened.dev !== stat.dev || opened.ino !== stat.ino) return;
+    const digest = createHash('sha256')
+      .update(fs.readFileSync(fd))
+      .digest('hex');
+    if (!legacyRemovalHooks.has(digest)) return;
+    const current = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (
+      current?.dev === stat.dev &&
+      current.ino === stat.ino &&
+      current.nlink === 1
+    )
+      fs.unlinkSync(file);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
 
 function hookSource(job) {
   return (
@@ -645,6 +689,7 @@ async function schedule(args) {
     )
       throw new Error('HOOK_STAGING_UNSAFE');
     if (!selected(job) || !validLock(job, 9)) throw new Error('JOB_CANCELLED');
+    reclaimLegacyRemovalHook(hookDirectory);
     const leftover = fs.lstatSync(hookTemp, { throwIfNoEntry: false });
     if (leftover) {
       // Never follow links or recursively delete an unexpected directory.
