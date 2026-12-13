@@ -13,6 +13,7 @@ Unraid® is a registered trademark of Lime Technology, Inc. This application is 
 - Check image updates, update individual containers or batches, restart containers, and cancel eligible Docker tasks.
 - Query Docker networks, runtime information, creation defaults, and host devices.
 - Monitor Unraid’s built-in WireGuard VPN in read-only mode, including tunnel status, per-peer traffic counters, and latest handshake times (Bridge `2026.12.10` or later).
+- Monitor supported NVIDIA, Intel and AMD GPUs with the host driver and `nvidia-smi`, `intel_gpu_top` or `radeontop`, respectively. Metrics vary by device. GPU Statistics is optional.
 - Browse host files and directories in read-only mode when choosing Docker mount paths for a new container (Bridge `2026.11.16` or later).
 - Check for updates to installed Unraid plugins, update supported plugins individually or in batches, and view per-plugin progress, results, and logs (Bridge `2026.11.16` or later).
 - Preview and execute shutdown, reboot, supported plugin removal, array start/stop, and parity-check controls.

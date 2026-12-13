@@ -13,7 +13,11 @@ import {
   GqlExecutionContext,
 } from '@nestjs/graphql';
 import { AuthZGuard } from 'nest-authz';
-import { graphql } from 'graphql';
+import { graphql, parse, subscribe } from 'graphql';
+import {
+  DeckBridgeGPUQueriesResolver,
+  DeckBridgeGPUEventsResolver,
+} from '../dist/gpu.js';
 import * as api from '../dist/index.js';
 import { compatibilityMatrix } from '../dist/check-host.js';
 
@@ -57,7 +61,11 @@ function hostFixture(t, version, apiVersion = '5.0.0') {
 }
 async function execution(
   t,
-  { coreVersion = bridgePackage.version, dockerAvailable = true } = {},
+  {
+    coreVersion = bridgePackage.version,
+    dockerAvailable = true,
+    gpuResponse,
+  } = {},
 ) {
   const app = await NestFactory.createApplicationContext(
     GraphQLSchemaBuilderModule,
@@ -83,6 +91,22 @@ async function execution(
   // SchemaBuilder generates types without executable Nest handlers. Bind the real
   // resolver instances and run their declared guards at the GraphQL field boundary.
   const bindings = new Map([
+    [
+      'DeckBridgeQueries.gpu',
+      [new api.DeckBridgeQueriesResolver(service), 'gpu', () => []],
+    ],
+    [
+      'DeckBridgeGPUQueries.status',
+      [new DeckBridgeGPUQueriesResolver(), 'status', (_args, ctx) => [ctx]],
+    ],
+    [
+      'Subscription.deckBridgeGPUMetrics',
+      [
+        new DeckBridgeGPUEventsResolver(),
+        'deckBridgeGPUMetrics',
+        (_args, ctx) => [ctx],
+      ],
+    ],
     ['Query.deckBridge', [new api.DeckBridgeRootResolver(), 'query', () => []]],
     [
       'DeckBridgeQueries.docker',
@@ -202,7 +226,9 @@ async function execution(
   ]);
   for (const [field, [instance, name, parameters]] of bindings) {
     const [typeName, fieldName] = field.split('.');
-    schema.getType(typeName).getFields()[fieldName].resolve = async (
+    const target = schema.getType(typeName).getFields()[fieldName];
+    if (typeName === 'Subscription') target.resolve = (frame) => frame;
+    target[typeName === 'Subscription' ? 'subscribe' : 'resolve'] = async (
       source,
       args,
       ctx,
@@ -236,6 +262,7 @@ async function execution(
       actor: req.headers['x-bridge-actor'],
     });
     res.setHeader('Content-Type', 'application/json');
+    if (req.url === '/gpu/status' && gpuResponse) return gpuResponse(res);
     if (req.url === '/info')
       res.end(
         JSON.stringify({
@@ -300,6 +327,12 @@ async function execution(
   );
   return {
     requests,
+    stream: (source, subject) =>
+      subscribe({
+        schema,
+        document: parse(source),
+        contextValue: { req: { user: subject } },
+      }),
     run: (source, subject, variableValues) =>
       graphql({
         schema,
@@ -510,3 +543,136 @@ for (const [coreState, expected] of [
       );
     },
   );
+
+const gpuDevice = {
+  id: 'one',
+  vendor: 'Intel',
+  driver: 'i915',
+  model: 'Integrated graphics',
+  pciAddress: '0000:00:02.0',
+  integrated: true,
+  status: 'OK',
+  renderPercent: 0,
+  processCount: 0,
+};
+const gpuQuery =
+  '{deckBridge {gpu {status {available collectedAt devices {id status renderPercent powerW processCount}}}}}';
+const gpuStream =
+  'subscription {deckBridgeGPUMetrics {available collectedAt devices {id status renderPercent powerW processCount}}}';
+
+test(
+  'GPU guards run before local I/O; only authorized readers share a live sample',
+  { timeout: 8000 },
+  async (t) => {
+    const snapshot = {
+      collectedAt: '2026-01-01T00:00:00.123456789Z',
+      devices: [gpuDevice],
+    };
+    const { requests, run, stream } = await execution(t, {
+      dockerAvailable: false,
+      gpuResponse: (res) => res.end(JSON.stringify(snapshot)),
+    });
+    const reader = user('INFO');
+    const viewer = await stream(gpuStream, reader);
+    const second = await stream(gpuStream, { ...reader, id: 'other-reader' });
+    try {
+      for (const identity of [
+        undefined,
+        user('NETWORK'),
+        user('DOCKER'),
+        { ...reader, action: 'UPDATE_ANY' },
+      ]) {
+        assert.ok((await run(gpuQuery, identity)).errors?.length);
+        assert.ok((await stream(gpuStream, identity)).errors?.length);
+      }
+      assert.deepEqual(requests, []);
+      const [a, b] = await Promise.all([viewer.next(), second.next()]);
+      assert.equal(a.value.data.deckBridgeGPUMetrics.available, true);
+      assert.deepEqual(
+        { ...a.value.data.deckBridgeGPUMetrics.devices[0] },
+        {
+          id: 'one',
+          status: 'OK',
+          renderPercent: 0,
+          powerW: null,
+          processCount: 0,
+        },
+      );
+      assert.deepEqual(a.value, b.value);
+      assert.equal(requests.length, 1);
+      assert.equal(requests[0].method, 'GET');
+      assert.equal(requests[0].url, '/gpu/status');
+      assert.equal(requests[0].actor, reader.id);
+      assert.ok((await run(gpuQuery, user('NETWORK'))).errors?.length);
+      assert.equal(
+        (await run(gpuQuery, reader)).data.deckBridge.gpu.status.collectedAt,
+        snapshot.collectedAt,
+      );
+      assert.equal(
+        requests.length,
+        1,
+        'a warm monitor should not spin up another GPU collection',
+      );
+    } finally {
+      await Promise.all([viewer.return(), second.return()]);
+    }
+    const afterClose = requests.length;
+    await new Promise((resolve) => setTimeout(resolve, 2150));
+    assert.equal(requests.length, afterClose);
+    assert.equal(
+      (await run(gpuQuery, reader)).data.deckBridge.gpu.status.available,
+      true,
+    );
+    assert.equal(requests.length, afterClose + 1);
+  },
+);
+
+test('GPU errors never forward private diagnostics to the GraphQL caller', async (t) => {
+  const { run } = await execution(t, {
+    gpuResponse: (res) => {
+      res.statusCode = 400;
+      res.end(
+        JSON.stringify({
+          error: {
+            code: 'GPU_SAMPLE_UNAVAILABLE',
+            message: 'private diagnostic fixture',
+          },
+        }),
+      );
+    },
+  });
+  const result = await run(gpuQuery, user('INFO'));
+  assert.equal(result.errors[0].extensions.code, 'GPU_SAMPLE_UNAVAILABLE');
+  assert.doesNotMatch(JSON.stringify(result), /private diagnostic fixture/);
+});
+
+test('malformed GPU snapshots fail closed for queries and subscriptions', async (t) => {
+  let snapshot;
+  const { run, stream } = await execution(t, {
+    gpuResponse: (res) => res.end(JSON.stringify(snapshot)),
+  });
+  const collectedAt = '2026-01-01T00:00:00Z';
+  for (snapshot of [
+    { devices: [] },
+    { collectedAt: '0', devices: [] },
+    { collectedAt, devices: [gpuDevice, gpuDevice] },
+    { collectedAt, devices: [{ ...gpuDevice, status: 'INVALID' }] },
+    { collectedAt, devices: [{ ...gpuDevice, processCount: 2 ** 31 }] },
+    {
+      collectedAt,
+      devices: [{ ...gpuDevice, powerW: 'private diagnostic fixture' }],
+    },
+  ]) {
+    const result = await run(gpuQuery, user('INFO'));
+    assert.equal(result.errors?.[0]?.extensions.code, 'CORE_RESPONSE_INVALID');
+    assert.doesNotMatch(JSON.stringify(result), /private diagnostic fixture/);
+  }
+  const events = await stream(gpuStream, user('INFO'));
+  try {
+    const next = await events.next();
+    assert.equal(next.value.data.deckBridgeGPUMetrics.available, false);
+    assert.deepEqual(next.value.data.deckBridgeGPUMetrics.devices, []);
+  } finally {
+    await events.return();
+  }
+});

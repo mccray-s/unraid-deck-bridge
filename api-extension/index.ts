@@ -1,4 +1,13 @@
-import { DeckBridgeVPNQueries, DeckBridgeVPNQueriesResolver, DeckBridgeVPNEventsResolver } from './vpn.js';
+import {
+  DeckBridgeGPUQueries,
+  DeckBridgeGPUQueriesResolver,
+  DeckBridgeGPUEventsResolver,
+} from './gpu.js';
+import {
+  DeckBridgeVPNQueries,
+  DeckBridgeVPNQueriesResolver,
+  DeckBridgeVPNEventsResolver,
+} from './vpn.js';
 import fs from 'node:fs';
 import { parseReleaseVersion } from './release-version.mjs';
 import { PrefixedID } from '@unraid/shared/prefixed-id-scalar.js';
@@ -1157,6 +1166,12 @@ export class DeckBridgeRootResolver {
 }
 @Resolver(() => DeckBridgeQueries)
 export class DeckBridgeQueriesResolver {
+  @ResolveField(() => DeckBridgeGPUQueries)
+  @AuthenticatedNamespace()
+  gpu() {
+    return {};
+  }
+
   @ResolveField(() => DeckBridgeVPNQueries)
   @AuthenticatedNamespace()
   vpn() {
@@ -2051,6 +2066,8 @@ export class DeckBridgeArrayEventsResolver {
 }
 
 export const resolvers = [
+  DeckBridgeGPUQueriesResolver,
+  DeckBridgeGPUEventsResolver,
   DeckBridgeVPNQueriesResolver,
   DeckBridgeVPNEventsResolver,
   DeckBridgeSystemQueriesResolver,

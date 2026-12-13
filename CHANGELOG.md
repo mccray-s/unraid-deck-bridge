@@ -1,3 +1,6 @@
+###2026.12.13
+- Add: Live GPU monitoring for supported NVIDIA, Intel and AMD devices.
+
 ###2026.12.10
 - Add: Read-only WireGuard VPN monitoring.
 

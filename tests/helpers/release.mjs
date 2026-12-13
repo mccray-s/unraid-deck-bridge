@@ -81,6 +81,8 @@ export function releaseFixture(t) {
     'index.js',
     'runtime.types.js',
     'vpn.js',
+    'metrics.js',
+    'gpu.js',
     'configuration-feedback.js',
     'core-client.js',
     'check-host.js',

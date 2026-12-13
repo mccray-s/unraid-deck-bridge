@@ -1,3 +1,53 @@
+type DeckBridgeGPUDevice {
+  id: String!
+  vendor: String!
+  model: String!
+  driver: String!
+  pciAddress: String!
+  status: String!
+  integrated: Boolean!
+  utilizationPercent: Float
+  memoryUsedMiB: Float
+  memoryTotalMiB: Float
+  memoryPercent: Float
+  encoderPercent: Float
+  decoderPercent: Float
+  renderPercent: Float
+  videoPercent: Float
+  videoEnhancePercent: Float
+  blitterPercent: Float
+  computePercent: Float
+  imcReadMiBps: Float
+  imcWriteMiBps: Float
+  interruptsPerSecond: Float
+  temperatureC: Float
+  fanPercent: Float
+  fanRPM: Float
+  powerW: Float
+  powerLimitW: Float
+  clockMHz: Float
+  memoryClockMHz: Float
+  pcieGeneration: Float
+  pcieMaxGeneration: Float
+  pcieWidth: Float
+  pcieMaxWidth: Float
+  rxMBps: Float
+  txMBps: Float
+  performanceState: String
+  throttleReason: String
+  processCount: Int
+}
+
+type DeckBridgeGPUSnapshot {
+  available: Boolean!
+  collectedAt: String
+  devices: [DeckBridgeGPUDevice!]!
+}
+
+type DeckBridgeGPUQueries {
+  status: DeckBridgeGPUSnapshot!
+}
+
 type DeckBridgeVPNPeer {
   id: String!
   name: String!
@@ -530,6 +580,7 @@ type DeckBridgeCreationDefaults {
 }
 
 type DeckBridgeQueries {
+  gpu: DeckBridgeGPUQueries!
   vpn: DeckBridgeVPNQueries!
   system: DeckBridgeSystemQueries!
   plugins: DeckBridgePluginQueries!
@@ -934,6 +985,7 @@ type Mutation {
 }
 
 type Subscription {
+  deckBridgeGPUMetrics: DeckBridgeGPUSnapshot!
   deckBridgeVPNMetrics: DeckBridgeVPNSnapshot!
   deckBridgeDockerUpdateCheckEvents(id: String!, after: Int! = 0): DeckBridgeUpdateCheckEvent!
   deckBridgeDockerImageUpdateBatchEvents(id: String!, after: Int! = 0): DeckBridgeImageUpdateBatchEvent!

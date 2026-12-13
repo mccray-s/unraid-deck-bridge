@@ -11,6 +11,13 @@
     }
   ],
   "paths": {
+    "/gpu/status": {
+      "get": {
+        "description": "Read sanitized per-device GPU metrics. Requires INFO READ_ANY through Bridge.",
+        "parameters": [{"$ref":"#/components/parameters/BridgeActor"}],
+        "responses": {"200":{"description":"GPU snapshot","content":{"application/json":{"schema":{"$ref":"#/components/schemas/GPUSnapshot"}}}},"default":{"description":"Redacted error; GPU_SAMPLE_UNAVAILABLE for failed or inconsistent sampling, or UNAUTHENTICATED for a missing actor.","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorResponse"}}}}}
+      }
+    },
     "/vpn/status": {
       "get": {
         "description": "Read configured VPN Manager tunnels and sanitized WireGuard peer metrics. Requires NETWORK READ_ANY through Bridge.",
@@ -1616,6 +1623,53 @@
       "UpdateError": {"description":"Stable domain code and redacted message, never raw Registry errors, token, credentials or configuration. Includes TEMPLATE_MISSING, TEMPLATE_IMAGE_MISMATCH, ENGINE_IMAGE_DEFAULTS_CHANGED, IMAGE_DEFAULTS_UNSUPPORTED, UPDATE_TARGET_CHANGED, REGISTRY_AUTH_REQUIRED, REGISTRY_RATE_LIMITED, REGISTRY_UNAVAILABLE, REGISTRY_UNSUPPORTED, PLATFORM_UNAVAILABLE, CHECK_EXPIRED and CURSOR_EXPIRED. IMAGE_DEFAULTS_UNSUPPORTED preserves verified CURRENT/AVAILABLE image identity but refuses container recreation (canUpdate=false).","content":{"application/json":{"schema":{"$ref":"#/components/schemas/ErrorResponse"}}}}
     },
     "schemas": {
+      "GPUSnapshot": {
+        "type": "object", "required": ["collectedAt","devices"],
+        "properties": {"collectedAt":{"type":"string","format":"date-time"},"devices":{"type":"array","items":{"$ref":"#/components/schemas/GPUDevice"}}}
+      },
+      "GPUDevice": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id","vendor","model","driver","pciAddress","status","integrated"],
+        "properties": {
+          "id": {"type": "string"},
+          "vendor": {"type": "string"},
+          "model": {"type": "string"},
+          "driver": {"type": "string"},
+          "pciAddress": {"type": "string"},
+          "status": {"type": "string", "enum": ["OK", "MISSING_TOOL", "DRIVER_UNAVAILABLE", "PASSTHROUGH", "UNSUPPORTED", "SLEEPING", "TIMEOUT", "ERROR"]},
+          "integrated": {"type": "boolean"},
+          "utilizationPercent": {"type": "number"},
+          "memoryUsedMiB": {"type": "number"},
+          "memoryTotalMiB": {"type": "number"},
+          "memoryPercent": {"type": "number"},
+          "encoderPercent": {"type": "number"},
+          "decoderPercent": {"type": "number"},
+          "renderPercent": {"type": "number"},
+          "videoPercent": {"type": "number"},
+          "videoEnhancePercent": {"type": "number"},
+          "blitterPercent": {"type": "number"},
+          "computePercent": {"type": "number"},
+          "imcReadMiBps": {"type": "number"},
+          "imcWriteMiBps": {"type": "number"},
+          "interruptsPerSecond": {"type": "number"},
+          "temperatureC": {"type": "number"},
+          "fanPercent": {"type": "number"},
+          "fanRPM": {"type": "number"},
+          "powerW": {"type": "number"},
+          "powerLimitW": {"type": "number"},
+          "clockMHz": {"type": "number"},
+          "memoryClockMHz": {"type": "number"},
+          "pcieGeneration": {"type": "number"},
+          "pcieMaxGeneration": {"type": "number"},
+          "pcieWidth": {"type": "number"},
+          "pcieMaxWidth": {"type": "number"},
+          "rxMBps": {"type": "number"},
+          "txMBps": {"type": "number"},
+          "performanceState": {"type": "string"},
+          "throttleReason": {"type": "string"},
+          "processCount": {"type": "integer"}
+        }
+      },
       "WireGuardSnapshot": {
         "type": "object", "additionalProperties": false,
         "required": ["collectedAt", "tunnels"],

@@ -27,6 +27,7 @@ Namespace access requires an authenticated identity; individual fields require t
 | `plugins.installed`; `plugins.prepareUninstall`, `uninstall` | CONFIG / READ_ANY; DELETE_ANY |
 | `array.status`; array previews and controls | ARRAY / READ_ANY; UPDATE_ANY |
 | `operations.docker/system/plugins/array` and corresponding subscriptions | DOCKER / OS / CONFIG / ARRAY, respectively, with READ_ANY |
+| `gpu.status` and root subscription `deckBridgeGPUMetrics` | INFO / READ_ANY |
 | `vpn.status` and root subscription `deckBridgeVPNMetrics` | NETWORK / READ_ANY |
 
 All paths in the table except subscriptions are under `deckBridge`. Query and mutation namespaces are distinct. Task reads cannot bypass another domain's permissions. Docker READ_ANY permits access to sanitized Docker tasks created by other users; `byRequestId` lookup is scoped to the current identity. Plans and cancellation are bound to their creating identity.
@@ -34,6 +35,8 @@ All paths in the table except subscriptions are under `deckBridge`. Query and mu
 Read successful capability responses before offering actions. Relevant capabilities include `docker.engineEdit`, `docker.configurationFeedback`, `docker.cancel`, `docker.templateManagementRead`, `docker.templateAdopt`, `docker.templateReplace`, `plugins.uninstall`, `array.parity.read`, and `array.parity.control`. A read capability is not write permission, and schema visibility alone does not prove the host supports an action. `docker.updateAccess` allows Docker-only availability checks without ME permission.
 
 An offline service, permission error, transport failure, or unknown mutation outcome is **not** evidence that a capability is absent. Do not use these failures to trigger an alternate write API. `liveExecutionVerified=false`, where returned, must not be presented as verified live execution.
+
+`gpu.read` indicates GPU monitoring support, independent of Docker. `gpu.status` and `deckBridgeGPUMetrics` use the same shared sampling and cancellation policy as VPN. During a live GPU subscription, a status query can reuse a successful frame from the current two-second sampling interval. Without subscribers it requests a fresh snapshot. An available snapshot may contain zero devices. Only devices reporting `OK` have live readings. Check each status independently for missing tools, drivers, passthrough, sleep, unsupported devices, timeouts and other failures. Missing values are null, including unsupported engine counters. Render and video engines are distinct from aggregate utilization and separate encode/decode counters. Intel integrated graphics are sampled directly even during runtime suspend. Other suspended devices retain the sleep guard. Intel compute utilization is reported only for explicit Compute engines. IMC read and write rates describe the memory controller in MiB/s, not dedicated GPU transfers. Interrupts are per second. Process counts require identifiable clients and are independent of engine load. No process identity or raw command output is returned.
 
 `vpn.status` reads saved configurations from Unraid VPN Manager, including disabled tunnels. It returns an empty tunnel list when nothing has been saved. Peer counters are decimal strings to preserve 64-bit precision; missing runtime values and handshakes are null. Configuration text, keys, endpoints, and command output stay on the server.
 

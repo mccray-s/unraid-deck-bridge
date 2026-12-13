@@ -774,6 +774,8 @@ test('legacy 0.1.1 adapter upgrade and rollback preserve task recovery and unrel
     'index.js',
     'runtime.types.js',
     'vpn.js',
+    'metrics.js',
+    'gpu.js',
     'configuration-feedback.js',
     'core-client.js',
     'check-host.js',
