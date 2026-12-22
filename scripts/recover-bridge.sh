@@ -84,13 +84,49 @@ function state(pid) {
     .split(' ');
   return { pid, start: f[19], ppid: Number(f[1]), state: f[0] };
 }
+// /proc/PID/exe points at the running image even after a package replaces it.
+// Never open the stripped path: it might now point at a different executable.
+const comparedImages = new Set();
+function imageOf(pid) {
+  const path = '/proc/' + pid + '/exe';
+  const target = fs.readlinkSync(path);
+  const deleted = target.endsWith(' (deleted)');
+  const stat = fs.statSync(path, { bigint: true });
+  const image = [stat.dev, stat.ino, stat.size, stat.ctimeNs].join(':');
+  if (!deleted) {
+    const exe = fs.realpathSync(path);
+    check(same(stat, fs.statSync(exe, { bigint: true })), 'Executable changed');
+    return { exe, image, deleted };
+  }
+  const original = target.slice(0, -' (deleted)'.length);
+  check(
+    /\/node(js)?$/.test(original) &&
+      stat.isFile() &&
+      stat.uid === 0n &&
+      stat.nlink === 0n &&
+      !(stat.mode & 0o022n) &&
+      !!(stat.mode & 0o111n),
+    'Unverified deleted executable',
+  );
+  // A relocated Node is acceptable only if byte-identical to the live binary.
+  // A replaced system Node must additionally match the worker and controller
+  // by device and inode in the restricted activation path below.
+  if (original !== node && !comparedImages.has(image)) {
+    check(
+      spawnSync('cmp', ['-s', path, node], { timeout: 5000 }).status === 0,
+      'Unverified relocated Node image',
+    );
+    comparedImages.add(image);
+  }
+  return { exe: node, image, deleted };
+}
 function proc(pid) {
   check(Number.isSafeInteger(pid) && pid > 1, 'Invalid task PID');
   const a = state(pid),
     p = '/proc/' + pid;
-  let exe;
+  let image;
   try {
-    exe = fs.realpathSync(p + '/exe');
+    image = imageOf(pid);
   } catch (e) {
     throw new RecoveryError('PID ' + pid + ' exe ' + errorText(e));
   }
@@ -99,7 +135,7 @@ function proc(pid) {
     .slice(0, -1);
   const b = state(pid);
   check(a.start === b.start && fs.statSync(p).uid === 0, 'Process changed');
-  return { ...b, exe, args };
+  return { ...b, ...image, args };
 }
 const same = (a, b) => a.dev === b.dev && a.ino === b.ino;
 function lockStat() {
@@ -184,7 +220,7 @@ function inspect() {
     return { pid: p.pid, start: p.start, dir, lock: job.lock, label, ids };
   }
   function probe(p, folder) {
-    if (!p) return null;
+    if (!p || p.deleted) return null;
     const mode = p.args[2];
     if (
       !['ready', 'decision', 'health', 'core'].includes(mode) ||
@@ -232,6 +268,12 @@ function inspect() {
       ownLock(task, l),
     'Unexpected activation controller',
   );
+  const special = v === '2026.12.07' && os() === '7.4.1';
+  if (parent.deleted || task.deleted)
+    check(
+      special && parent.deleted && task.deleted && parent.image === task.image && task.state === 'S',
+      'Replaced controller image mismatch',
+    );
   track(parent, 'worker');
   const top = track(task, 'Bridge controller');
   if (task.state === 'T') return top;
@@ -242,7 +284,7 @@ function inspect() {
   if (c.state === 'T') return direct;
   const leaf = childOf(c);
   const paused = probe(leaf, root);
-  if (paused || !leaf || v !== '2026.12.07' || os() !== '7.4.1') return paused;
+  if (paused || !leaf || !special) return paused;
   return stalledCommand({ task, parent, sh: c, leaf, l, root, dir, job, probeHash });
 }
 function childOfRepair(supervisor, l) {
@@ -260,6 +302,87 @@ function childOfRepair(supervisor, l) {
   return null;
 }
 
+// The original 12.07 health check classifies PM2 workers by executable name.
+// Normalize just the verified API PID in a private, hash-pinned copy. Keep
+// authentication, uniqueness, version, Core and socket checks unchanged.
+function compatibleProbe(root, probe, probeHash, service) {
+  const source = read(probe);
+  check(createHash('sha256').update(source).digest('hex') === probeHash, 'Changed health probe');
+  const line = "const exe = fs.readlinkSync(path.join(base, 'exe'));";
+  check(source.split(line).length === 2, 'Unrecognized health probe');
+  const adapted = source.replace(
+    line,
+    "const link = fs.readlinkSync(path.join(base, 'exe'));\n" +
+      '  const exe = Number(pid) === ' +
+      service.pid +
+      " && before.start === '" +
+      service.start +
+      "' ? link.replace(/ \\(deleted\\)$/, '') : link;",
+  );
+  fs.mkdirSync(temp + '/adapter', { recursive: true, mode: 0o700 });
+  for (const [path, sha] of [
+    ['/adapter/release-version.mjs', '797541698a2c169682dcb1236fb6879de67fa1f7e38931362790c9e268672580'],
+    ['/adapter/release.json', 'dc6a1645d297a49f74cbfc3dabc43317dfc975eeb575f80ac23a0729c3be03ce'],
+    ['/lifecycle-log.mjs', '223eb069b0e06b6e6004e12c7b61463300ea402f7d4a3af6911374d979846be3'],
+  ]) {
+    if (!fs.existsSync(temp + path)) fs.copyFileSync(root + path, temp + path, fs.constants.COPYFILE_EXCL);
+    trusted(temp + path, sha);
+  }
+  const file = temp + '/api-runtime.mjs';
+  if (!fs.existsSync(file)) fs.writeFileSync(file, adapted, { flag: 'wx', mode: 0o600 });
+  check(read(file) === adapted, 'Health probe changed');
+  return file;
+}
+function cleanupProbe() {
+  for (const file of [
+    '/api-runtime.mjs',
+    '/adapter/release.json',
+    '/adapter/release-version.mjs',
+    '/lifecycle-log.mjs',
+  ]) {
+    try {
+      fs.unlinkSync(temp + file);
+    } catch {}
+  }
+  try {
+    fs.rmdirSync(temp + '/adapter');
+  } catch {}
+}
+
+// A completed API start can still have a detached manager and server below
+// it. They are witnesses, never signal targets. Reject branches or lock owners.
+function descendants(cli, l, api) {
+  const ids = [];
+  let previous = cli;
+  for (;;) {
+    const child = childOf(previous);
+    if (!child) {
+      check(
+        spawnSync('pgrep', ['-P', String(previous.pid)], { stdio: 'ignore' }).status === 1,
+        'Cannot verify end of child chain',
+      );
+      return ids;
+    }
+    check(
+      api &&
+        cli.deleted &&
+        ids.length < 2 &&
+        child.exe === node &&
+        child.image === cli.image &&
+        child.deleted &&
+        child.state === 'S' &&
+        !ownLock(child, l) &&
+        !['unraid-api', 'cli.js', 'post-install.mjs', 'manager.mjs'].includes(
+          (child.args[1] || '').split('/').pop(),
+        ) &&
+        BigInt(child.start) >= BigInt(previous.start),
+      'Unverified API descendants',
+    );
+    ids.push([child.pid, child.start, child.image, child.ppid]);
+    previous = child;
+  }
+}
+
 // The earlier 7.4.1 installer can remain in do_wait after a check or a
 // successful API start. Never cancel a write, an API daemon or the rollback.
 function stalledCommand({ task, parent, sh, leaf, l, root, dir, job, probeHash }) {
@@ -267,6 +390,7 @@ function stalledCommand({ task, parent, sh, leaf, l, root, dir, job, probeHash }
     [task, sh, leaf].every((p) => p.state === 'S') && read('/proc/' + sh.pid + '/wchan').trim() === 'do_wait',
     'not a sleeping activation chain',
   );
+  if (leaf.deleted) check(task.deleted && leaf.image === task.image, 'Unmatched deleted command image');
   const ticks = Number(
     exec('getconf', ['CLK_TCK'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }),
   );
@@ -276,7 +400,7 @@ function stalledCommand({ task, parent, sh, leaf, l, root, dir, job, probeHash }
   );
   const probe = root + '/api-runtime.mjs';
   trusted(probe, probeHash);
-  let label, api;
+  let label, api, apiStart;
   if (['ready', 'decision'].some((mode) => match(leaf, node, probe, mode)) && ownLock(leaf, l)) {
     label = 'Bridge ' + leaf.args[2] + ' probe';
   } else if (
@@ -315,17 +439,22 @@ function stalledCommand({ task, parent, sh, leaf, l, root, dir, job, probeHash }
         fs.realpathSync(rt + '/current') === root,
       'not the original API startup',
     );
+    const service = proc(api);
+    apiStart = service.start;
     check(
-      spawnSync(node, [probe, 'health'], { timeout: 17000, stdio: 'ignore' }).status === 0 &&
-        Number(read(apiPath)) === api,
+      service.exe === node && (!service.deleted || (task.deleted && service.image === task.image)),
+      'Unexpected API executable',
+    );
+    const healthProbe = service.deleted ? compatibleProbe(root, probe, probeHash, service) : probe;
+    check(
+      spawnSync(node, [healthProbe, 'health'], { timeout: 17000, stdio: 'ignore' }).status === 0 &&
+        Number(read(apiPath)) === api &&
+        state(api).start === service.start,
       'API health not confirmed',
     );
     label = 'stalled start CLI (API healthy)';
   } else throw new RecoveryError('unrecognized or potentially mutating child; no signal sent');
-  check(
-    spawnSync('pgrep', ['-P', String(leaf.pid)], { stdio: 'ignore' }).status === 1,
-    'command has children or cannot be verified',
-  );
+  const below = descendants(leaf, l, api);
   // Bind the signal to a pidfs inode, including after the TERM grace period.
   const chain = [parent, task, sh, leaf].map((p) => {
     const pidfd = exec('/usr/bin/getino', ['-p', String(p.pid)], {
@@ -338,13 +467,17 @@ function stalledCommand({ task, parent, sh, leaf, l, root, dir, job, probeHash }
         pidfd.startsWith(p.pid + ':') &&
         current.start === p.start &&
         current.ppid === p.ppid &&
+        current.image === p.image &&
+        current.deleted === p.deleted &&
         match(current, p.exe, ...p.args.slice(1)),
       'process identity changed',
     );
-    return [p.start, pidfd];
+    return [p.start, pidfd, p.image];
   });
   return {
     cancel: true,
+    below,
+    apiStart,
     chain,
     dir,
     lock: job.lock,
@@ -366,6 +499,13 @@ async function cancel(a) {
       JSON.stringify(a) === JSON.stringify(now) && state(a.pid).state === 'S',
       'command changed before signal',
     );
+    if (a.api)
+      check(
+        Number(read('/var/log/.pm2/pids/unraid-api-0.pid')) === a.api &&
+          state(a.api).start === a.apiStart &&
+          a.pid !== a.api,
+        'API changed before signal',
+      );
     stage = 'signal-' + which;
     exec('/bin/kill', ['-s', which, a.pidfd], { stdio: 'ignore' });
     actionTaken = which + ' ' + a.label + ' pid=' + a.pid;
@@ -449,6 +589,12 @@ function safe(fn, def = 'unknown') {
   }
 }
 function processLabel(args) {
+  if (
+    args[0] === 'node /usr/local/unraid-api/dist/main.js' ||
+    args[1] === '/usr/local/unraid-api/dist/main.js'
+  )
+    return 'API server';
+  if (/^PM2 v[0-9.]+: God Daemon/.test(args[0] || '')) return 'PM2 manager';
   const file = (args[1] || '').split('/').pop();
   const files = [
     'post-install.mjs',
@@ -637,7 +783,7 @@ function remember() {
   saved = safe(collect, []);
 }
 function reportFailure(err) {
-  console.error('--- Bridge diagnostics BEGIN (v2) ---');
+  console.error('--- Bridge diagnostics BEGIN (v3) ---');
   console.error('stage=' + stage + ' reason=' + errorText(err));
   if (lastCheck) console.error('Last check:', lastCheck);
   console.error('Last action:', actionTaken);
@@ -711,7 +857,7 @@ async function recover() {
       const current = proc(action.pid);
       check(current.start === action.start, 'Process changed');
       if (action.cancel) {
-        console.log('Checking the stalled command:', action.label);
+        console.log('Checking the stalled command:', action.label, 'descendants:', action.below.length);
         await cancel(action);
         return;
       }
@@ -771,7 +917,7 @@ try {
   }
   stage = 'registration';
   unchanged();
-  remember();
+  if (!saved.length) remember();
   stage = 'uninstall';
   console.log('Running the verified Bridge uninstaller...');
   remove('--standalone');
@@ -783,10 +929,11 @@ try {
     try {
       fs.unlinkSync(script);
     } catch {}
+  if (temp) cleanupProbe();
   if (temp)
     try {
       fs.rmdirSync(temp);
     } catch {}
 }
 JS
-)
+) 2>&1
