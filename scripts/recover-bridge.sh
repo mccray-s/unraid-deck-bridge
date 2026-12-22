@@ -1,42 +1,17 @@
 #!/bin/bash
-# Unraid Terminal. Removes Deck Bridge including its own settings and task history.
-# The Unraid API may briefly restart. Never delete install.lock or kill a PID by name.
+# Full removal clears Bridge settings and task history. The Unraid API may restart.
+# Run from Unraid Terminal. No diagnostics are uploaded.
 (
   set -eu
-  [ "$(id -u)" = 0 ] || { echo 'Use the Unraid root terminal.'; exit 1; }
   umask 077
-  name=unraid-deck-bridge
-  reg=/boot/config/plugins/$name.plg
-  run=/var/run/$name
-  lock=$run/install.lock
-  runtime=/usr/local/emhttp/plugins/$name
-  if [ -L "$run" ] || [ -L "$lock" ] || [ -L "$reg" ]; then
-    echo 'Unexpected Bridge path. Stopping.'
+  if [ "$(id -u)" != 0 ] || ! command -v node >/dev/null; then
+    echo 'Bridge recovery failed: run as root with the Unraid Node runtime available.' >&2
     exit 1
   fi
-  registration() {
-    if [ -f "$reg" ]; then sha256sum "$reg"; else echo absent; fi
-  }
-  before=$(registration)
-  check_registration() {
-    [ "$before" = "$(registration)" ] || { echo 'Plugin changed. Stopping.'; exit 1; }
-  }
-  script=$(mktemp /tmp/bridge-remove.XXXXXXXX)
-  trap 'rm -f -- "$script"' EXIT
-  sum=9f4e9258e92f0db37f75babdf6b798b45ce2e6447f6fed1b87e3274fa7de6e0d
-  source_url=https://raw.githubusercontent.com/mccray-s/unraid-deck-bridge/669005884e71d1e15e43ad79cf8a4ec6e75a7630/packaging/remove.sh
-  verify() { echo "$sum  $script" | sha256sum -c - >/dev/null; }
-  if ! { [ -f "$runtime/current/remove.sh" ] && cp "$runtime/current/remove.sh" "$script" && verify; }; then
-    echo 'Downloading the pinned Bridge uninstaller...'
-    curl -fsS --max-time 45 "$source_url" -o "$script"
-  fi
-  verify || { echo 'Checksum mismatch. Stopping.'; exit 1; }
-  check_registration
-  if [ -e "$lock" ]; then
-    node --input-type=module - "$script" <<'JS'
+  node --input-type=module - <<'JS'
 import fs from 'node:fs';
 import { createHash } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { spawnSync, execFileSync as exec } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const name = 'unraid-deck-bridge';
@@ -49,24 +24,52 @@ const node = fs.realpathSync(process.execPath),
 const read = (f) => fs.readFileSync(f, 'utf8'),
   json = (f) => JSON.parse(read(f));
 const digest = (f) => createHash('sha256').update(fs.readFileSync(f)).digest('hex');
+class RecoveryError extends Error {}
+let stage = 'preflight',
+  lastCheck = '',
+  actionTaken = 'none';
+const os = () => read('/etc/unraid-version').match(/^version="([0-9a-zA-Z.+-]{1,40})"$/m)?.[1];
+const safeVersion = (v) => (typeof v === 'string' && /^\d{4}\.\d{2}\.\d{2}[a-z]?$/.test(v) ? v : 'unknown');
+const pinned = '9f4e9258e92f0db37f75babdf6b798b45ce2e6447f6fed1b87e3274fa7de6e0d';
+const url =
+  'https://raw.githubusercontent.com/mccray-s/unraid-deck-bridge/669005884e71d1e15e43ad79cf8a4ec6e75a7630/packaging/remove.sh';
+const ownLock = (p, l) => fs.readdirSync('/proc/' + p.pid + '/fd').some((fd) => owns(p, l, fd));
 function check(ok, message) {
-  if (!ok) throw Error(message);
+  if (!ok) throw new RecoveryError(message);
 }
 const builds = {
   '2026.10.29a': [
     '2026.10.29a-4c0ae45f48af',
     '658a51b47e05f7bdb0d294c4c1ebfa000eed4d0ab74858e6063c7f9b50569fc9',
   ],
-  '2026.10.30': ['2026.10.30-7fc3c4216e03', 'a91fffadde0c217a19c38f9843e5eec92ecfc41fb8d9fc40bbf749bda6d68e46'],
+  '2026.10.30': [
+    '2026.10.30-7fc3c4216e03',
+    'a91fffadde0c217a19c38f9843e5eec92ecfc41fb8d9fc40bbf749bda6d68e46',
+  ],
   '2026.10.30a': [
     '2026.10.30a-52a1545bda73',
     '5002c2148f0497bfc9372cf77bb0f34b75f3f9c7ced71b8d9538df4968cde98f',
   ],
-  '2026.11.07': ['2026.11.07-d5e43db8313b', '45920b9bb8a6223e36180b3ac7dba80be8acc5ffcddd6cc9788f93bb2f0ffa70'],
-  '2026.11.16': ['2026.11.16-f600067f45ff', 'c1b3ad950fa2f1c0eee9919d01157365c511286575f2f5a2ee5639e44ef84966'],
-  '2026.12.07': ['2026.12.07-e6a291cf772a', 'f47e02f1c12a7d9255e8b3fc83e6ddba0f1441565bbeecf1de9816247bf5241b'],
-  '2026.12.10': ['2026.12.10-d53cc1a49d43', 'b00e6b756cb1e11e7d00aa0fd778f98690355b169143d771cfe40efb42ac7af8'],
-  '2026.12.13': ['2026.12.13-ba3cfede9739', '07226cc619a678821970276064b704c5953831f01766d228c3c6d2dc06639235'],
+  '2026.11.07': [
+    '2026.11.07-d5e43db8313b',
+    '45920b9bb8a6223e36180b3ac7dba80be8acc5ffcddd6cc9788f93bb2f0ffa70',
+  ],
+  '2026.11.16': [
+    '2026.11.16-f600067f45ff',
+    'c1b3ad950fa2f1c0eee9919d01157365c511286575f2f5a2ee5639e44ef84966',
+  ],
+  '2026.12.07': [
+    '2026.12.07-e6a291cf772a',
+    'f47e02f1c12a7d9255e8b3fc83e6ddba0f1441565bbeecf1de9816247bf5241b',
+  ],
+  '2026.12.10': [
+    '2026.12.10-d53cc1a49d43',
+    'b00e6b756cb1e11e7d00aa0fd778f98690355b169143d771cfe40efb42ac7af8',
+  ],
+  '2026.12.13': [
+    '2026.12.13-ba3cfede9739',
+    '07226cc619a678821970276064b704c5953831f01766d228c3c6d2dc06639235',
+  ],
   '2026.12.13a': [
     '2026.12.13a-82a459b0b8b2',
     '5115c44ab8572e5f6b145f81cf8e67339e2a1dbf6dd4edb5d007885f25274d85',
@@ -85,10 +88,15 @@ function proc(pid) {
   check(Number.isSafeInteger(pid) && pid > 1, 'Invalid task PID');
   const a = state(pid),
     p = '/proc/' + pid;
-  const exe = fs.realpathSync(p + '/exe'),
-    args = read(p + '/cmdline')
-      .split('\0')
-      .slice(0, -1);
+  let exe;
+  try {
+    exe = fs.realpathSync(p + '/exe');
+  } catch (e) {
+    throw new RecoveryError('PID ' + pid + ' exe ' + errorText(e));
+  }
+  const args = read(p + '/cmdline')
+    .split('\0')
+    .slice(0, -1);
   const b = state(pid);
   check(a.start === b.start && fs.statSync(p).uid === 0, 'Process changed');
   return { ...b, exe, args };
@@ -221,17 +229,21 @@ function inspect() {
   check(
     match(task, node, controller, 'activate', dir) &&
       match(parent, node, controller, 'run', dir) &&
-      owns(task, l),
+      ownLock(task, l),
     'Unexpected activation controller',
   );
   track(parent, 'worker');
   const top = track(task, 'Bridge controller');
   if (task.state === 'T') return top;
   const c = childOf(task);
-  if (!c || !match(c, shell, script, root, job.backup, job.previous, job.version) || !owns(c, l)) return null;
+  if (!c || !match(c, shell, script, root, job.backup, job.previous, job.version) || !ownLock(c, l))
+    return null;
   const direct = track(c, 'Bridge activation');
   if (c.state === 'T') return direct;
-  return probe(childOf(c), root);
+  const leaf = childOf(c);
+  const paused = probe(leaf, root);
+  if (paused || !leaf || v !== '2026.12.07' || os() !== '7.4.1') return paused;
+  return stalledCommand({ task, parent, sh: c, leaf, l, root, dir, job, probeHash });
 }
 function childOfRepair(supervisor, l) {
   const c = spawnSync('pgrep', ['-P', String(supervisor.pid)], { encoding: 'utf8' });
@@ -247,73 +259,534 @@ function childOfRepair(supervisor, l) {
   }
   return null;
 }
-function diagnostics() {
-  const result = spawnSync('lslocks', ['-nr', '-o', 'PID,COMMAND,MODE,PATH'], { encoding: 'utf8' });
-  const lines = (result.stdout || '').split('\n').filter((x) => x.endsWith('/unraid-deck-bridge/install.lock'));
-  for (const line of lines) console.log('Lock:', line);
+
+// The earlier 7.4.1 installer can remain in do_wait after a check or a
+// successful API start. Never cancel a write, an API daemon or the rollback.
+function stalledCommand({ task, parent, sh, leaf, l, root, dir, job, probeHash }) {
+  check(
+    [task, sh, leaf].every((p) => p.state === 'S') && read('/proc/' + sh.pid + '/wchan').trim() === 'do_wait',
+    'not a sleeping activation chain',
+  );
+  const ticks = Number(
+    exec('getconf', ['CLK_TCK'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }),
+  );
+  check(
+    Number(read('/proc/uptime').split(' ')[0]) - Number(leaf.start) / ticks >= 45,
+    'command younger than 45 seconds',
+  );
+  const probe = root + '/api-runtime.mjs';
+  trusted(probe, probeHash);
+  let label, api;
+  if (['ready', 'decision'].some((mode) => match(leaf, node, probe, mode)) && ownLock(leaf, l)) {
+    label = 'Bridge ' + leaf.args[2] + ' probe';
+  } else if (
+    ['/usr/local/sbin/unraid-api', '/usr/local/bin/unraid-api'].some((cli) => match(leaf, node, cli, 'start'))
+  ) {
+    check(
+      !ownLock(leaf, l) && fs.realpathSync(leaf.args[1]) === fs.realpathSync('/usr/local/sbin/unraid-api'),
+      'unexpected API CLI',
+    );
+    const apiPath = '/var/log/.pm2/pids/unraid-api-0.pid';
+    api = Number(read(apiPath));
+    check(
+      Number.isSafeInteger(api) && api > 1 && api !== leaf.pid && fs.existsSync('/proc/' + api + '/exe'),
+      'API server identity unconfirmed',
+    );
+    const latest = read(base + '/logs/lifecycle.log')
+      .trim()
+      .split('\n')
+      .slice(-20)
+      .map((line) => JSON.parse(line))
+      .reverse()
+      .find((e) =>
+        [
+          'activation-start',
+          'activation-failed',
+          'api-stop',
+          'api-start',
+          'activation-ready',
+          'job-status',
+        ].includes(e.event),
+      );
+    check(
+      latest?.event === 'api-start' &&
+        latest.code === 'PRIMARY' &&
+        latest.programVersion === job.version &&
+        fs.realpathSync(rt + '/current') === root,
+      'not the original API startup',
+    );
+    check(
+      spawnSync(node, [probe, 'health'], { timeout: 17000, stdio: 'ignore' }).status === 0 &&
+        Number(read(apiPath)) === api,
+      'API health not confirmed',
+    );
+    label = 'stalled start CLI (API healthy)';
+  } else throw new RecoveryError('unrecognized or potentially mutating child; no signal sent');
+  check(
+    spawnSync('pgrep', ['-P', String(leaf.pid)], { stdio: 'ignore' }).status === 1,
+    'command has children or cannot be verified',
+  );
+  // Bind the signal to a pidfs inode, including after the TERM grace period.
+  const chain = [parent, task, sh, leaf].map((p) => {
+    const pidfd = exec('/usr/bin/getino', ['-p', String(p.pid)], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    const current = proc(p.pid);
+    check(
+      /^\d+:\d+$/.test(pidfd) &&
+        pidfd.startsWith(p.pid + ':') &&
+        current.start === p.start &&
+        current.ppid === p.ppid &&
+        match(current, p.exe, ...p.args.slice(1)),
+      'process identity changed',
+    );
+    return [p.start, pidfd];
+  });
+  return {
+    cancel: true,
+    chain,
+    dir,
+    lock: job.lock,
+    label,
+    api,
+    root,
+    probeHash,
+    pid: leaf.pid,
+    start: leaf.start,
+    pidfd: chain[3][1],
+  };
+}
+
+async function cancel(a) {
+  stage = 'confirm-stalled-command';
+  function signal(which) {
+    const now = inspect();
+    check(
+      JSON.stringify(a) === JSON.stringify(now) && state(a.pid).state === 'S',
+      'command changed before signal',
+    );
+    stage = 'signal-' + which;
+    exec('/bin/kill', ['-s', which, a.pidfd], { stdio: 'ignore' });
+    actionTaken = which + ' ' + a.label + ' pid=' + a.pid;
+    console.log('Sent', actionTaken);
+  }
+  await sleep(3000);
+  signal('TERM');
+  stage = 'rollback';
+  for (let i = 1; i <= 100; i++) {
+    await sleep(1000);
+    const { dir, status } = registration();
+    check(dir === a.dir, 'activation changed during rollback');
+    if (status.phase === 'activation' && status.state === 'PENDING') {
+      if (i === 15 && fs.existsSync('/proc/' + a.pid) && state(a.pid).state === 'S') {
+        check(JSON.stringify(a) === JSON.stringify(inspect()), 'command changed during exit');
+        await sleep(1000);
+        signal('KILL');
+      }
+      continue;
+    }
+    check(
+      ['FAILED', 'READY'].includes(status.state) || status.phase === 'api-startup',
+      'unexpected rollback status',
+    );
+    if (!free()) continue;
+    check(!read(dir + '/worker.log').includes('Recovery incomplete:'), 'incomplete rollback');
+    trusted(a.root + '/api-runtime.mjs', a.probeHash);
+    check(
+      spawnSync(node, [a.root + '/api-runtime.mjs', 'ready'], { timeout: 17000, stdio: 'ignore' }).status ===
+        0,
+      'API not ready after rollback',
+    );
+    console.log('Activation lock released and API ready.');
+    return;
+  }
+  throw new RecoveryError('rollback timed out');
+}
+
+// Never print raw argv, environment, worker output, or GraphQL responses.
+function errorText(e) {
+  if (e instanceof RecoveryError) return e.message;
+  const code = /^[A-Z_0-9]{1,40}$/.test(e.code) ? e.code : 'ERROR';
+  const file = String(e.path || '');
+  const known = [
+    'activation-job',
+    'status.json',
+    'job.json',
+    'supervisor.pid',
+    'owner',
+    'worker.log',
+    'lifecycle.log',
+    'unraid-api-0.pid',
+    'api-runtime.mjs',
+    'post-install.mjs',
+    'activate.sh',
+    'install.lock',
+    'unraid-deck-bridge.plg',
+    'getino',
+    'kill',
+    'pgrep',
+    'curl',
+    'flock',
+    'exe',
+    'cmdline',
+    'stat',
+    'wchan',
+    'fd',
+    'fdinfo',
+    'current',
+  ];
+  let label = known.includes(file.split('/').pop()) ? file.split('/').pop() : '';
+  if (/^\/proc\/\d+\/(exe|cmdline|stat|wchan|fd|fdinfo)(\/\d+)?$/.test(file)) label = file;
+  if (e instanceof SyntaxError) return 'invalid JSON';
+  return [code, label].filter(Boolean).join(' ');
+}
+function safe(fn, def = 'unknown') {
   try {
-    const { job, status } = registration();
-    console.log('Bridge:', job.version, status.state, status.phase, 'PID', status.pid);
-  } catch {}
-  const ids = (spawnSync('lsof', ['-t', lock], { encoding: 'utf8' }).stdout || '')
-    .trim()
-    .split(/\s+/)
-    .filter((x) => /^\d+$/.test(x))
-    .slice(0, 20);
-  if (ids.length)
-    spawnSync('ps', ['-p', ids.join(','), '-o', 'pid,ppid,stat,etime,wchan:22,comm'], { stdio: 'inherit' });
+    return fn();
+  } catch {
+    return def;
+  }
+}
+function processLabel(args) {
+  const file = (args[1] || '').split('/').pop();
+  const files = [
+    'post-install.mjs',
+    'activate.sh',
+    'api-runtime.mjs',
+    'manager.mjs',
+    'repair.sh',
+    'remove.sh',
+    'health.sh',
+    'rc.unraid-deck-bridge',
+    'unraid-api',
+  ];
+  if (!files.includes(file)) return 'other';
+  const mode = args[2];
+  const modes = [
+    'activate',
+    'run',
+    'decision',
+    'ready',
+    'health',
+    'core',
+    'check',
+    'register',
+    'restore',
+    'backup',
+    'stop',
+    'start',
+    'restart',
+    'plugins',
+    'supervise',
+    '--stop-only',
+    '--standalone',
+  ];
+  if (file === 'unraid-api' && mode === 'plugins' && args[3] === 'install' && args[4] === name)
+    return 'unraid-api plugins install Bridge';
+  return modes.includes(mode) ? file + ' ' + mode : file;
+}
+function collect() {
+  const report = [];
+  const pidList = new Set();
+  const add = (p) => {
+    if (Number.isSafeInteger(p) && p > 1 && pidList.size < 12) pidList.add(p);
+  };
+  const installed = safe(() =>
+    safeVersion(read(base + '.plg').match(/<PLUGIN\b[^>]*\bversion="([^"]+)"/)?.[1]),
+  );
+  report.push('Unraid=' + safe(os) + ' Bridge=' + installed + ' Node=' + process.version);
+  const before = (readPath) =>
+    safe(() => (fs.lstatSync(readPath).isSymbolicLink() ? 'link' : 'present'), 'absent/unreadable');
+  report.push(
+    'Registration=' +
+      before('/var/log/plugins/' + name + '.plg') +
+      ' current=' +
+      before(rt + '/current') +
+      ' lock=' +
+      before(lock),
+  );
+  const locks =
+    spawnSync('lslocks', ['-nr', '-o', 'PID,MODE,PATH'], { encoding: 'utf8', timeout: 2500 }).stdout || '';
+  for (const line of locks.split('\n')) {
+    const m = line.match(/^(\d+)\s+(WRITE\*?|READ\*?)\s+\/(?:var\/)?run\/unraid-deck-bridge\/install\.lock$/);
+    if (m) {
+      add(Number(m[1]));
+      report.push('Lock PID=' + m[1] + ' mode=' + m[2]);
+    }
+  }
+  const token = readPathToken();
+  if (token) {
+    try {
+      const s = json(run + '/' + token + '/status.json');
+      add(s.pid);
+      const stageName =
+        /^(activation(-lock)?|api-startup|native-(manager|hook)|registration|controller|detach|schedule)$/.test(
+          s.phase,
+        )
+          ? s.phase
+          : 'unknown';
+      report.push(
+        'Job=' +
+          (['PENDING', 'READY', 'FAILED', 'SUPERSEDED'].includes(s.state) ? s.state : 'unknown') +
+          ' phase=' +
+          stageName +
+          ' pid=' +
+          (Number.isSafeInteger(s.pid) ? s.pid : 'unknown') +
+          ([
+            'ACTIVATION_FAILED',
+            'LOCK_TIMEOUT',
+            'LOCK_REPLACED',
+            'API_STARTUP_TIMEOUT',
+            'NATIVE_FAILED',
+            'JOB_CANCELLED',
+            'CONTROLLER_ERROR',
+            'STALE_REGISTRATION',
+          ].includes(s.code)
+            ? ' code=' + s.code
+            : ''),
+      );
+    } catch (e) {
+      report.push('Job unavailable: ' + errorText(e));
+    }
+  } else report.push('No valid activation-job');
+  const t = safe(
+    () => [
+      Number(read('/proc/uptime').split(' ')[0]),
+      Number(exec('getconf', ['CLK_TCK'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })),
+    ],
+    [],
+  );
+  // Follow real descendants too: the API CLI closes fd 9 and is absent from lsof.
+  for (const pid of pidList) {
+    try {
+      const p = state(pid);
+      const command = safe(() => processLabel(read('/proc/' + pid + '/cmdline').split('\0')), 'unreadable');
+      const wc = safe(() => read('/proc/' + pid + '/wchan').trim());
+      const age = Math.floor(t[0] - Number(p.start) / t[1]);
+      const exe = safe(() => readlink(pid), 'unavailable');
+      report.push(
+        'PID=' +
+          pid +
+          ' parent=' +
+          p.ppid +
+          ' state=' +
+          p.state +
+          ' age=' +
+          (Number.isFinite(age) ? age + 's' : '?') +
+          ' wait=' +
+          (/^\w{1,40}$/.test(wc) ? wc : 'unknown') +
+          ' exe=' +
+          exe +
+          ' command=' +
+          command,
+      );
+      if (pidList.size < 12) {
+        const children =
+          spawnSync('pgrep', ['-P', String(pid)], { encoding: 'utf8', timeout: 1500 }).stdout || '';
+        for (const child of children.trim().split(/\s+/)) add(Number(child));
+      }
+    } catch (e) {
+      report.push('PID=' + pid + ' ' + errorText(e));
+    }
+  }
+  const log = base + '/logs/lifecycle.log';
+  try {
+    const st = fs.lstatSync(log);
+    if (st.isFile() && st.size <= 262144) {
+      const entries = read(log).trim().split('\n').slice(-6);
+      for (const line of entries) {
+        const x = safe(() => JSON.parse(line), null);
+        if (!x || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(x.timestamp)) continue;
+        if (
+          !/^(?:job-status|activation-(?:failed|start|deferred|ready)|api-(?:detected|wait-begin|wait-reason|wait-ready|start|stop|reload-required|reload-skipped|repair-start|repair-ready|repair-failed))$/.test(
+            x.event,
+          )
+        )
+          continue;
+        const code =
+          /^(?:PRIMARY|ROLLBACK|READY|FAILED|ACTIVATION_FAILED|ADAPTER_(?:CURRENT|DIFFERENT|MISSING|UNKNOWN)|DETECTION_UNKNOWN|API_NOT_READY|ADAPTER_RELOAD_REQUIRED|DISK_REPAIR_REQUIRED)$/.test(
+            x.code,
+          )
+            ? ' ' + x.code
+            : '';
+        report.push(x.timestamp + ' ' + x.event + code);
+      }
+    }
+  } catch (e) {
+    report.push('Lifecycle log: ' + errorText(e));
+  }
+  return report;
+}
+function readPathToken() {
+  const t = safe(() => read(run + '/activation-job'), '');
+  return /^post-install-[a-zA-Z0-9]+$/.test(t) ? t : null;
+}
+function readlink(pid) {
+  const path = fs.readlinkSync('/proc/' + pid + '/exe');
+  if (path.endsWith(' (deleted)')) return 'deleted';
+  const exe = path.split('/').pop();
+  return ['bash', 'node', 'nodejs', 'sh', 'sleep', 'flock', 'php', 'unraid-api', 'deck-bridge-core'].includes(
+    exe,
+  )
+    ? exe
+    : 'other';
+}
+let saved = [];
+function remember() {
+  saved = safe(collect, []);
+}
+function reportFailure(err) {
+  console.error('--- Bridge diagnostics BEGIN (v2) ---');
+  console.error('stage=' + stage + ' reason=' + errorText(err));
+  if (lastCheck) console.error('Last check:', lastCheck);
+  console.error('Last action:', actionTaken);
+  const now = safe(collect, []);
+  if (saved.length && saved.join('\n') !== now.join('\n')) {
+    console.error('Before action:');
+    console.error(saved.join('\n'));
+    console.error('At failure:');
+  }
+  if (now.length) console.error(now.join('\n'));
+  console.error('--- Bridge diagnostics END ---');
+  console.error('Please share only the diagnostics block after reviewing it.');
+}
+
+// Output from the pinned uninstaller may contain host-specific data.
+function remove(mode) {
+  const result = spawnSync(shell, [script, mode], { encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 });
+  const output = (result.stdout || '') + '\n' + (result.stderr || '');
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    const codes = [
+      'Another Bridge lifecycle operation is running',
+      'Bridge activation/repair tasks did not exit',
+      'Bridge stop timed out',
+      'Unsafe symlink in uninstall path',
+      'Bridge lifecycle lock was replaced',
+      'unraid-api failed',
+      'Bridge removal/API recovery failed',
+      'Official GraphQL removal verification failed',
+      'Official API process identity is unknown',
+      'Official API request unavailable',
+      'Official API authentication or query failed',
+      'Bridge processes remain',
+      'Bridge remnant remains',
+      'Bridge API metadata remains',
+      'Invalid API metadata',
+      'Unsafe official API local session',
+      'ENOSPC',
+      'EROFS',
+      'EACCES',
+      'ENOENT',
+    ];
+    const known = codes.filter((x) => output.includes(x));
+    throw new RecoveryError('uninstaller exit=' + result.status + ' ' + known.join(', '));
+  }
+  if (mode === '--standalone') {
+    check(/^Bridge removal verified$/m.test(result.stdout), 'Missing removal verification');
+    console.log('Bridge removal verified');
+  }
+}
+async function recover() {
+  if (free()) return;
+  console.log('Bridge is busy. Checking the active task...');
+  let serviceStopped = false,
+    previous = '';
+  const sent = new Set(),
+    until = Date.now() + 120000;
+  while (!free()) {
+    check(Date.now() < until, 'Lock still busy after two minutes');
+    let action;
+    try {
+      action = inspect();
+      lastCheck = action ? 'Verified ' + action.label : 'No verified recovery target';
+    } catch (e) {
+      lastCheck = errorText(e);
+    }
+    const key = JSON.stringify(action);
+    if (action && key === previous && !sent.has(key)) {
+      remember();
+      unchanged();
+      const current = proc(action.pid);
+      check(current.start === action.start, 'Process changed');
+      if (action.cancel) {
+        console.log('Checking the stalled command:', action.label);
+        await cancel(action);
+        return;
+      }
+      if (action.stopService && !serviceStopped) {
+        stage = 'stop-bridge';
+        actionTaken = 'stopping verified Bridge supervisor';
+        console.log('Stopping the verified Bridge service holding the lock...');
+        remove('--stop-only');
+        serviceStopped = true;
+      } else if (!action.stopService && current.state === 'T') {
+        process.kill(action.pid, 'SIGCONT');
+        actionTaken = 'SIGCONT ' + action.label + ' pid=' + action.pid;
+        console.log('Resumed', action.label, 'PID', action.pid);
+      }
+      stage = 'wait-lock';
+      sent.add(key);
+    }
+    previous = key;
+    await sleep(1000);
+  }
+  console.log('Bridge lock released.');
+}
+const reg = base + '.plg';
+const fingerprint = () => (fs.existsSync(reg) ? digest(reg) : 'absent');
+let initial, script, temp;
+function unchanged() {
+  check(initial === fingerprint(), 'Registration changed');
+  check(digest(script) === pinned, 'Uninstaller checksum changed');
 }
 try {
-  if (!free()) {
-    console.log('Bridge is busy. Checking the task before uninstalling...');
-    let serviceStopped = false;
-    const sent = new Set(),
-      until = Date.now() + 120000;
-    let last = 'Waiting for release',
-      previous = '',
-      reported = false;
-    while (!free()) {
-      if (Date.now() >= until) throw Error('Lock still busy after two minutes. ' + last);
-      let action;
-      try {
-        action = inspect();
-        last = action ? 'Waiting for resumed task' : 'No verified paused Bridge task';
-      } catch (e) {
-        last = e.code || e.message;
-      }
-      if (!reported) {
-        diagnostics();
-        reported = true;
-      }
-      const key = JSON.stringify(action);
-      if (action && key === previous && !sent.has(key)) {
-        const current = proc(action.pid);
-        if (current.start !== action.start) throw Error('Process changed');
-        if (action.stopService && !serviceStopped) {
-          console.log('Stopping the verified Bridge service holding the lock...');
-          const result = spawnSync('/bin/bash', [process.argv[2], '--stop-only'], { stdio: 'inherit' });
-          check(result.status === 0, 'Bridge service stop failed');
-          serviceStopped = true;
-        } else if (!action.stopService && current.state === 'T') {
-          // Continue only an identified, suspended Bridge process. No forced termination.
-          process.kill(action.pid, 'SIGCONT');
-          console.log('Resumed', action.label, 'PID', action.pid);
-        }
-        sent.add(key);
-      }
-      previous = key;
-      await sleep(1000);
-    }
-    console.log('Bridge lock released.');
+  check(process.getuid() === 0, 'Root required');
+  for (const path of [run, lock, reg])
+    check(!fs.lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink(), 'Unexpected Bridge path');
+  initial = fingerprint();
+  temp = fs.mkdtempSync('/tmp/bridge-recovery-');
+  script = temp + '/remove.sh';
+  const local = rt + '/current/remove.sh';
+  // Only run an exact copy of the pinned, tested remover.
+  if (safe(() => fs.statSync(local).isFile() && digest(local) === pinned, false)) {
+    stage = 'local-copy';
+    fs.copyFileSync(local, script, fs.constants.COPYFILE_EXCL);
+  } else {
+    stage = 'download';
+    console.log('Downloading the pinned Bridge uninstaller...');
+    const result = spawnSync('curl', ['-fsS', '--max-time', '45', url, '-o', script], {
+      stdio: 'ignore',
+      timeout: 50000,
+    });
+    if (result.error) throw result.error;
+    check(result.status === 0, 'curl exit=' + result.status);
   }
+  stage = 'checksum';
+  unchanged();
+  if (fs.existsSync(lock)) {
+    stage = 'wait-lock';
+    await recover();
+  }
+  stage = 'registration';
+  unchanged();
+  remember();
+  stage = 'uninstall';
+  console.log('Running the verified Bridge uninstaller...');
+  remove('--standalone');
 } catch (e) {
-  console.error('Stopped:', e.message);
-  diagnostics();
+  reportFailure(e);
   process.exitCode = 1;
+} finally {
+  if (script)
+    try {
+      fs.unlinkSync(script);
+    } catch {}
+  if (temp)
+    try {
+      fs.rmdirSync(temp);
+    } catch {}
 }
 JS
-  fi
-  check_registration
-  echo 'Running the verified Bridge uninstaller...'
-  bash "$script" --standalone
-) 2>&1
+)
