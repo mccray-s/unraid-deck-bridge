@@ -30,6 +30,7 @@ if (!current.isFile() || held.dev !== current.dev || held.ino !== current.ino)
 NODE
 node "$runtime/post-install.mjs" repair-allowed || exit 75
 node "$runtime/manager.mjs" preflight
+source "$runtime/api-command.sh"
 node "$runtime/api-runtime.mjs" ready || exit 75
 loaded=0
 node "$runtime/api-runtime.mjs" decision || loaded=$?
@@ -51,27 +52,29 @@ recover() {
   code=$?
   trap - EXIT
   audit api-repair-failed FAILED
-  audit api-start ROLLBACK
-  unraid-api start 9>&-
+  recover_api "$runtime" || echo 'Recovery incomplete: API restart failed' >&2
   exit "$code"
 }
 trap recover EXIT
 audit api-stop PRIMARY
-unraid-api stop 9>&-
+run_api stop
 if [ "$disk_current" = 0 ]; then
   node "$runtime/manager.mjs" register "$runtime"
-  unraid-api plugins install unraid-deck-bridge --bundled --no-restart 9>&-
+  audit api-install PRIMARY
+  run_api plugins install unraid-deck-bridge --bundled --no-restart
 fi
 audit api-start PRIMARY
-unraid-api start 9>&-
-trap - EXIT
+run_api start
 # A failed reload is a bounded repair failure, not a startup deferral.
 for attempt in $(seq 1 30); do
   if node "$runtime/api-runtime.mjs" loaded; then
+    trap - EXIT
     audit api-repair-ready READY
     exit 0
   fi
   sleep 1
 done
+if [ "$api_timeout" = start ]; then exit 124; fi
+trap - EXIT
 audit api-repair-failed FAILED
 exit 1

@@ -6,7 +6,12 @@ import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { executable, lifecycle } from './helpers/lifecycle.mjs';
+import {
+  assertReleased,
+  executable,
+  lifecycle,
+  stallApi,
+} from './helpers/lifecycle.mjs';
 import { removalHTTP } from './helpers/removal-http.mjs';
 import { write } from './helpers/release.mjs';
 
@@ -75,6 +80,15 @@ async function fixture(
       .replaceAll(
         'const HEALTH_TIMEOUT_MS = 30000;',
         'const HEALTH_TIMEOUT_MS = 500;',
+      )
+      .replace(
+        'const LOCK_WAIT_SECONDS = 15;',
+        'const LOCK_WAIT_SECONDS = 0.5;',
+      )
+      .replace('const API_STOP_SECONDS = 60;', 'const API_STOP_SECONDS = 1.5;')
+      .replace(
+        'const API_START_SECONDS = 120;',
+        'const API_START_SECONDS = 1.5;',
       );
     // Only the explicit Linux process fixtures may observe the real read-only process table.
     if (realProc)
@@ -546,6 +560,38 @@ for (const fail of ['api-stop', 'api-start'])
     f.finishOfficial();
   });
 
+for (const action of ['stop', 'start']) {
+  test(`uninstall with stalled ${action} retains metadata, releases the lock and can be retried`, async (t) => {
+    const f = await fixture(t);
+    stallApi(f.f, action, { once: true });
+    const result = f.run();
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /timed out/);
+    if (action === 'stop') assert.deepEqual(f.f.events(), ['api stop']);
+    f.assertRecovery();
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(f.manifest)),
+      f.originalPackage,
+    );
+    assert.deepEqual(JSON.parse(fs.readFileSync(f.config)), f.originalConfig);
+    assertReleased(f.f);
+    success(f.run());
+    f.assertRemoved();
+    f.finishOfficial();
+  });
+}
+
+test('standalone uninstall accepts a timed-out start only after authenticated absence checks', async (t) => {
+  const f = await fixture(t);
+  stallApi(f.f, 'start', { after: true });
+  const result = f.run({}, ['--standalone']);
+  success(result);
+  assert.match(result.stderr, /unraid-api start timed out/);
+  assert.deepEqual(f.f.events(), ['api stop', 'api start']);
+  assert.match(result.stdout, /Bridge removal verified/);
+  f.assertRemoved();
+});
+
 test('unhealthy official GraphQL retains payload and restores metadata', async (t) => {
   const f = await fixture(t);
   write(path.join(f.f.root, 'api-health-failure'), '503\n');
@@ -697,7 +743,9 @@ test('busy lifecycle transaction does not invalidate selected work or mutate rec
       assert.ifError(lock.error);
       assert.equal(lock.status, 0, lock.stderr?.toString());
     } else assert.ok(tryLock(fd));
-    assert.notEqual(f.run().status, 0);
+    const result = f.run();
+    assert.notEqual(result.status, 0);
+    assert.match(result.stdout, /still busy.*lifecycle\.log/);
     f.assertRecovery();
     assert.equal(
       fs.readFileSync(path.join(f.runDir, 'activation-job'), 'utf8'),

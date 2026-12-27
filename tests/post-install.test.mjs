@@ -650,6 +650,72 @@ test(
   },
 );
 test(
+  'a hung CLI under the real activation controller reaches FAILED, frees fd 9 and leaves the detached service running',
+  { skip: !linux },
+  async (t) => {
+    const f = fixture(t);
+    const job = await f.scheduled();
+    const cli = path.join(f.root, 'test-cli.cjs');
+    const alive = path.join(f.root, 'detached-service-alive');
+    write(
+      cli,
+      `#!${process.execPath}
+const { spawn } = require('node:child_process');
+const service = spawn(process.execPath, ['-e',
+  "setTimeout(() => require('node:fs').writeFileSync(process.argv[1], 'yes'), 1500)",
+  ${JSON.stringify(alive)}], {detached: true, stdio: 'ignore'});
+service.unref();
+setTimeout(() => process.exit(9), 5000);
+`,
+      0o755,
+    );
+    const helper = fs
+      .readFileSync(path.join(repo, 'packaging/api-command.sh'), 'utf8')
+      .replace('bridge-api unraid-api', 'bridge-api ' + JSON.stringify(cli))
+      .replace('limit=60', 'limit=1');
+    assert.ok(helper.includes(JSON.stringify(cli)));
+    write(path.join(f.candidate, 'api-command.sh'), helper);
+    write(
+      path.join(f.candidate, 'activate.sh'),
+      `#!/bin/bash
+set -euo pipefail
+audit() { ${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(f.candidate, 'lifecycle-log.mjs'))} "$@"; }
+source "$1/api-command.sh"
+run_api stop
+`,
+    );
+    f.release();
+    await until(
+      f.status,
+      (value) => value.phase === 'activation' && value.state === 'PENDING',
+    );
+    const lock = path.join(f.run, 'install.lock');
+    assert.equal(spawnSync('flock', ['-n', lock, 'true']).status, 1);
+    const result = await until(f.status, terminal);
+    assert.equal(result.state, 'FAILED');
+    assert.equal(result.code, 'API_COMMAND_TIMEOUT');
+    assert.equal(spawnSync('flock', ['-n', lock, 'true']).status, 0);
+    assert.equal(
+      fs.readFileSync(path.join(job, 'owner'), 'utf8'),
+      path.basename(job),
+    );
+    await until(() => fs.existsSync(alive));
+    const events = fs
+      .readFileSync(
+        path.join(f.root, 'boot/plugins/unraid-deck-bridge/logs/lifecycle.log'),
+        'utf8',
+      )
+      .trim()
+      .split('\n')
+      .map(JSON.parse);
+    assert.ok(
+      events.some(
+        (event) => event.event === 'api-stop' && event.code === 'TIMEOUT',
+      ),
+    );
+  },
+);
+test(
   'activation retries lock acquisition, then rechecks current before mutation',
   { skip: !linux },
   async (t) => {

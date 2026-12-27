@@ -66,7 +66,9 @@ function processRecord(root, pid) {
     .readFileSync(path.join(base, 'cmdline'), 'utf8')
     .split('\0')
     .filter(Boolean);
-  const exe = fs.readlinkSync(path.join(base, 'exe'));
+  const exe = fs
+    .readlinkSync(path.join(base, 'exe'))
+    .replace(/ \(deleted\)$/, '');
   const after = readIdentity();
   if (after.dead || after.start !== before.start || after.uid !== before.uid)
     throw failure('PROCESS_UNKNOWN');
@@ -140,6 +142,7 @@ function classify(record) {
   if (
     [
       '/usr/local/bin/unraid-api',
+      '/usr/local/sbin/unraid-api',
       '/usr/bin/unraid-api',
       '/usr/local/unraid-api/bin/unraid-api',
       '/usr/local/unraid-api/dist/cli.js',

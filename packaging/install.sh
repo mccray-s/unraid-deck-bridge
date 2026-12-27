@@ -71,8 +71,8 @@ NODE
 mkdir -p /var/run/unraid-deck-bridge
 chmod 700 /var/run/unraid-deck-bridge
 if [ ! -e /dev/fd/9 ]; then exec 9>/var/run/unraid-deck-bridge/install.lock; fi
-flock -n 9 || {
-  echo 'Another Bridge lifecycle operation is running'
+flock -w 15 9 || {
+  echo 'Bridge is still busy after 15s. Check /boot/config/plugins/unraid-deck-bridge/logs/lifecycle.log before retrying.'
   exit 1
 }
 node --input-type=module - <<'NODE'

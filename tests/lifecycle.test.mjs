@@ -507,6 +507,7 @@ for (const [name, changes, missing] of [
   ['Node non-x64', { TEST_NODE_ARCH: 'arm64' }],
   ['missing Node', {}, 'node'],
   ['missing official API', {}, 'unraid-api'],
+  ['missing timeout', {}, 'timeout'],
 ]) {
   test(`generated PLG rejects ${name} before resource download or install`, (t) => {
     const { files } = generatedPlugin(t);
@@ -536,7 +537,7 @@ test('generated install INLINE rejects a corrupt cached archive before service c
   assertBeforeStop(f);
   assert.ok(!fs.existsSync(f.candidate));
 });
-test('generated install INLINE runs real installer and rejects manager preflight before stopping services', (t) => {
+test('generated install INLINE waits for a short lock and runs preflight before stopping services', async (t) => {
   const f = lifecycle(t, { previous: true, fail: 'preflight' });
   const release = releaseFixture(t);
   write(
@@ -561,6 +562,24 @@ test('generated install INLINE runs real installer and rejects manager preflight
   );
   const inline = path.join(f.root, 'inline-preflight.sh');
   write(inline, f.rewrite(files[2].INLINE));
+  if (process.platform === 'linux') {
+    const lock = path.join(f.root, 'run/install.lock');
+    write(lock, '');
+    const holder = spawn('/bin/bash', [
+      '-c',
+      'exec 9<"$1"; flock 9 || exit 1; echo locked; exec sleep 0.6',
+      'fixture',
+      lock,
+    ]);
+    const exited = new Promise((resolve) => holder.once('exit', resolve));
+    await new Promise((resolve, reject) => {
+      holder.stdout.once('data', resolve);
+      holder.once('exit', () =>
+        reject(new Error('Contention fixture failed to start')),
+      );
+    });
+    t.after(async () => assert.equal(await exited, 0));
+  }
   const installed = f.run([inline]);
   assert.notEqual(installed.status, 0);
   assert.ok(

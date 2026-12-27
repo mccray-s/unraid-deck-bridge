@@ -391,6 +391,13 @@ test('exact boot and API control commands block readiness, substring lookalikes 
     f.remove(13);
   }
   for (const operation of ['start', 'stop', 'restart']) {
+    f.record(13, '/usr/local/bin/node (deleted)', [
+      'node',
+      '/usr/local/sbin/unraid-api',
+      operation,
+    ]);
+    assert.equal((await inspectRuntime(f.options)).code, 'API_STARTING');
+    f.remove(13);
     f.record(13, '/usr/local/bin/node', [
       'node',
       '/usr/local/unraid-api/dist/cli.js',

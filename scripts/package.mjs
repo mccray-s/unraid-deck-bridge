@@ -141,6 +141,7 @@ const packagingFiles = [
   'plg-capture.mjs',
   'post-install.mjs',
   'activate.sh',
+  'api-command.sh',
   'api-runtime.mjs',
   'lifecycle-log.mjs',
   'manager.mjs',
@@ -348,7 +349,7 @@ if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
   exit 1
 fi
 [ -f /etc/unraid-version ] || { echo 'Bridge requires Unraid: /etc/unraid-version is missing' >&2; exit 1; }
-for dependency in node unraid-api tar sha256sum flock mktemp install curl mv; do
+for dependency in node unraid-api timeout tar sha256sum flock mktemp install curl mv; do
   command -v "$dependency" >/dev/null || { echo "Bridge requires dependency: $dependency" >&2; exit 1; }
 done
 node -e 'if(process.arch!=="x64")process.exit(1)' || { echo 'Bridge requires Node x64 on Linux x86_64' >&2; exit 1; }
@@ -407,7 +408,7 @@ fs.mkdirSync(run, {recursive:true,mode:0o700});
 fs.chmodSync(run,0o700);
 BRIDGE_PREPARE_LOCK
 exec 9>/var/run/unraid-deck-bridge/install.lock
-flock -n 9 || { echo 'Another Bridge lifecycle operation is running' >&2; exit 1; }
+flock -w 15 9 || { echo 'Bridge is still busy after 15s. Check /boot/config/plugins/unraid-deck-bridge/logs/lifecycle.log before retrying.'; exit 1; }
 node --input-type=module - <<'BRIDGE_PREPARE_LOCK'
 import fs from 'node:fs';
 const held=fs.fstatSync(9), file=fs.lstatSync('/var/run/unraid-deck-bridge/install.lock');

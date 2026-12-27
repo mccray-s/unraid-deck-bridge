@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { lifecycle } from './helpers/lifecycle.mjs';
+import { assertReleased, lifecycle, stallApi } from './helpers/lifecycle.mjs';
 
 function prepared(t, options = {}) {
   const f = lifecycle(t, { previous: true, ...options });
@@ -234,4 +234,71 @@ test('unknown runtime defers activation without changing either service', (t) =>
   oldRuntime(f);
   untouchedAPI(f);
   assert.ok(!f.events().some((event) => event.startsWith('api ')));
+});
+
+test('a stalled start CLI cannot strand a healthy activation or restart the API twice', (t) => {
+  const f = prepared(t);
+  f.commit();
+  stallApi(f, 'start', { after: true });
+  const result = f.activate();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stderr, /unraid-api start timed out/);
+  assert.equal(f.events().filter((line) => line === 'api start').length, 1);
+  assert.equal(fs.readlinkSync(path.join(f.runtime, 'current')), f.candidate);
+  assert.equal(fs.readFileSync(f.apiState, 'utf8'), 'running\n');
+  assertReleased(f);
+});
+
+for (const action of ['stop', 'plugins', 'start']) {
+  test(`stalled ${action} rolls back, preserves unrelated state and releases the install lock`, (t) => {
+    const f = prepared(t);
+    f.commit();
+    stallApi(f, action, { once: true, after: action === 'stop' });
+    const result = f.activate();
+    assert.equal(result.status, 124, result.stdout + result.stderr);
+    assert.match(result.stderr, /timed out/);
+    assert.equal(f.events().includes('manager restore'), action !== 'stop');
+    oldRuntime(f);
+    untouchedAPI(f);
+    assertReleased(f);
+    assert.equal(f.activate().status, 0);
+  });
+}
+
+test('activation and rollback start both time out without keeping the lock', (t) => {
+  const f = prepared(t);
+  f.commit();
+  stallApi(f, 'start');
+  const result = f.activate();
+  assert.equal(result.status, 124, result.stdout + result.stderr);
+  assert.match(result.stdout, /Recovery incomplete/);
+  assert.equal(f.events().filter((line) => line === 'api start').length, 2);
+  assert.ok(fs.existsSync(path.join(f.activationArgs().at(-3), 'module')));
+  assertReleased(f);
+});
+
+test('a timed-out stop leaves an already responding API alone', (t) => {
+  const f = prepared(t);
+  f.commit();
+  stallApi(f, 'stop');
+  const result = f.activate();
+  assert.equal(result.status, 124, result.stdout + result.stderr);
+  assert.equal(f.events().includes('api start'), false);
+  assert.equal(f.events().includes('manager register'), false);
+  oldRuntime(f);
+  untouchedAPI(f);
+  assertReleased(f);
+});
+
+test('ordinary CLI failure cannot impersonate a timeout with healthy probes', (t) => {
+  const f = prepared(t);
+  f.commit();
+  fs.appendFileSync(
+    path.join(f.bin, 'unraid-api'),
+    '\nif [ "$1" = start ]; then exit 124; fi\n',
+  );
+  const result = f.activate();
+  assert.equal(result.status, 1);
+  assert.doesNotMatch(result.stderr, /timed out/);
+  oldRuntime(f);
 });

@@ -2,7 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { lifecycle, pluginVersion } from './helpers/lifecycle.mjs';
+import {
+  assertReleased,
+  lifecycle,
+  pluginVersion,
+  stallApi,
+} from './helpers/lifecycle.mjs';
 import { repo, write } from './helpers/release.mjs';
 
 function fixture(t, state) {
@@ -176,3 +181,19 @@ test('missing loaded runtime reloads once while preserving correct registration'
   assert.equal(f.events().filter((event) => event === 'api start').length, 1);
   assert.ok(!f.events().some((event) => event.includes('plugins install')));
 });
+
+for (const after of [true, false]) {
+  test(`stalled repair start checks the loaded adapter and releases the lock (started=${after})`, (t) => {
+    const { f, run } = fixture(t, 'READY');
+    stallApi(f, 'start', { after, once: true });
+    const result = run({ RUNTIME_MISSING: '1' });
+    assert.equal(result.status, after ? 0 : 124, result.stdout + result.stderr);
+    assert.match(result.stderr, /unraid-api start timed out/);
+    assert.equal(
+      f.events().filter((e) => e === 'api start').length,
+      after ? 1 : 2,
+    );
+    assert.equal(fs.readFileSync(f.apiState, 'utf8'), 'reloaded\n');
+    assertReleased(f);
+  });
+}

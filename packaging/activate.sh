@@ -69,6 +69,7 @@ const attrs = Object.fromEntries([...((plugin?.[1] || '').matchAll(/([A-Za-z][\w
 if (attrs.name !== 'unraid-deck-bridge' || attrs.version !== version) throw new Error('Persisted Bridge registration does not match activation');
 NODE
 audit() { node "$candidate/lifecycle-log.mjs" "$@" || true; }
+source "$candidate/api-command.sh"
 audit activation-start PRIMARY
 # Unknown startup/authentication state never authorizes a restart.
 node "$candidate/api-runtime.mjs" ready || {
@@ -99,7 +100,7 @@ rollback() {
   api_safe=1
   if [ "$registration_touched" = 1 ]; then
     audit api-stop ROLLBACK
-    unraid-api stop 9>&- || {
+    run_api stop || {
       api_safe=0
       recovery_failed=1
     }
@@ -111,8 +112,7 @@ rollback() {
   if [ "$candidate_started" = 1 ] && ! bash "$candidate/remove.sh" --stop-only; then
     echo 'Recovery incomplete: candidate Core did not drain; retaining current, rc and recovery files'
     if [ "$api_touched" = 1 ]; then
-      audit api-start ROLLBACK
-      unraid-api start 9>&- || true
+      recover_api "$candidate" || echo 'Recovery incomplete: API restart failed'
     fi
     exit "$code"
   fi
@@ -134,8 +134,7 @@ rollback() {
     "$service" start 9>&- || recovery_failed=1
   fi
   if [ "$api_touched" = 1 ]; then
-    audit api-start ROLLBACK
-    unraid-api start 9>&- || recovery_failed=1
+    recover_api "$candidate" || recovery_failed=1
   fi
   if [ "$recovery_failed" = 1 ]; then echo 'Recovery incomplete: inspect retained backup and services before retrying'; fi
   exit "$code"
@@ -183,17 +182,18 @@ if [ "$disk_current" = 0 ] || [ "$loaded" = 10 ]; then
   # Shutdown may flush config: repair only after a successful stop.
   api_touched=1
   audit api-stop PRIMARY
-  unraid-api stop 9>&-
+  run_api stop
   if [ "$disk_current" = 0 ]; then
     node "$candidate/manager.mjs" backup "$backup"
     backup_ready=1
     registration_touched=1
     node "$candidate/manager.mjs" register "$candidate"
     node --input-type=module -e "await import('/usr/local/unraid-api/node_modules/unraid-deck-bridge/index.js')"
-    unraid-api plugins install unraid-deck-bridge --bundled --no-restart 9>&-
+    audit api-install PRIMARY
+    run_api plugins install unraid-deck-bridge --bundled --no-restart
   fi
   audit api-start PRIMARY
-  unraid-api start 9>&-
+  run_api start
 else
   audit api-reload-skipped CURRENT
 fi
@@ -207,6 +207,7 @@ for attempt in $(seq 1 30); do
 done
 [ "$healthy" = 1 ] || {
   echo 'Bridge full API health check failed'
+  if [ "$api_timeout" = start ]; then exit 124; fi
   exit 1
 }
 trap - EXIT

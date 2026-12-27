@@ -150,7 +150,7 @@ export function lifecycle(t, { previous = false, fail = '' } = {}) {
         }
         heredoc = line.match(/<<'([A-Z_]+)'/)?.[1];
         return line.replace(
-          /(?<![\w/.'"-])(node|unraid-api|flock|sleep|bash)(?= )/g,
+          /(?<![\w/.'"-])(node|unraid-api|flock|timeout|sleep|bash)(?= )/g,
           (_, command) => JSON.stringify(path.join(root, 'bin', command)),
         );
       })
@@ -207,6 +207,8 @@ export async function inspectRuntime() {
 }
 export async function waitForApi() {}
 if (process.env.RUNTIME_UNKNOWN === '1') process.exitCode = 75;
+if (['ready', 'loaded'].includes(process.argv[2]) &&
+    fs.readFileSync(process.env.API_STATE, 'utf8').trim() === 'stopped') process.exitCode = 75;
 if (['loaded', 'decision'].includes(process.argv[2]) && process.env.RUNTIME_MISSING === '1' &&
     (process.env.FAIL_RELOAD === '1' ||
      fs.readFileSync(process.env.API_STATE, 'utf8') !== 'reloaded\\n')) process.exitCode = 10;
@@ -221,6 +223,14 @@ if (['loaded', 'decision'].includes(process.argv[2]) && process.env.RUNTIME_MISS
   write(
     path.join(stage, 'activate.sh'),
     rewrite(fs.readFileSync(path.join(repo, 'packaging/activate.sh'), 'utf8')),
+  );
+  write(
+    path.join(stage, 'api-command.sh'),
+    rewrite(
+      fs.readFileSync(path.join(repo, 'packaging/api-command.sh'), 'utf8'),
+    )
+      .replace('limit=120', 'limit=1.5')
+      .replace('limit=60', 'limit=1.5'),
   );
   write(path.join(stage, 'deck-bridge-core'), 'new core bytes\n', 0o755);
   write(
@@ -245,7 +255,7 @@ if [ "$1" = start ]; then printf '%s\\n' "$selected" > "$CORE_STATE"; fi
   );
   write(
     path.join(stage, 'health.sh'),
-    '#!/bin/sh\n[ "$(cat "$CORE_STATE")" = new ] || exit 9\nif [ "$1" = --core-only ]; then [ "$FAIL_AT" != core-health ] && [ "$(cat "$MODULE_FILE")" = official-old ]; else [ "$FAIL_AT" != health ]; fi\n',
+    '#!/bin/sh\n[ "$(cat "$CORE_STATE")" = new ] || exit 9\nif [ "$1" = --core-only ]; then [ "$FAIL_AT" != core-health ] && [ "$(cat "$MODULE_FILE")" = official-old ]; else [ "$FAIL_AT" != health ] && [ "$(cat "$API_STATE")" != stopped ]; fi\n',
   );
   fs.mkdirSync(path.dirname(service), { recursive: true });
   if (previous) {
@@ -303,6 +313,7 @@ fi
     'curl',
     'bash',
     'sha256sum',
+    'timeout',
   ])
     fs.symlinkSync(executable(name), path.join(bin, name));
   // A real advisory lock on inherited descriptor 9, not an always-successful mock.
@@ -333,7 +344,7 @@ if [ "$2" = schedule ]; then echo schedule >> "$EVENTS"; [ "$FAIL_AT" != schedul
 if [ "\${1##*/}" = api-runtime.mjs ] && [ "$REAL_HEALTH_NODE" = 1 ] && { [ "$2" = core ] || [ "$2" = health ]; }; then exec "$REAL_NODE" "$@"; fi
 if [ "\${1##*/}" = lifecycle-log.mjs ]; then exit 0; fi
 if [ "\${1##*/}" = api-runtime.mjs ]; then
-  if [ "$2" = ready ]; then [ "$RUNTIME_UNKNOWN" != 1 ]; exit $?; fi
+  if [ "$2" = ready ]; then [ "$RUNTIME_UNKNOWN" != 1 ] && [ "$(cat "$API_STATE")" != stopped ]; exit $?; fi
   if [ "$2" = loaded ] || [ "$2" = decision ]; then
     [ "$RUNTIME_UNKNOWN" != 1 ] || exit 75
     [ "$RUNTIME_MISSING" != 1 ] || [ "$(cat "$API_STATE")" = reloaded ] || exit 10
@@ -473,6 +484,53 @@ if [ "$1" = start ] && [ "$RUNTIME_MISSING" = 1 ]; then printf 'reloaded\\n' > "
     activate,
     activationArgs,
   };
+}
+
+// Stall the real command boundary with a nested, TERM-resistant foreground
+// child. A leaked child would write a late marker after the transaction.
+export function stallApi(f, action, { after = false, once = false } = {}) {
+  const cli = path.join(f.bin, 'unraid-api');
+  const script = fs.readFileSync(cli, 'utf8');
+  const stall = `
+if [ "$1" = ${action} ]${once ? ' && [ ! -e "$API_STATE.stalled" ]' : ''}; then
+  echo "$$" > "$API_STATE.stalled"
+  trap '' TERM
+  /bin/sh -c 'echo "$$" > "$API_STATE.child"; "$REAL_SLEEP" 4; echo late > "$API_STATE.late"'
+  exit 9
+fi
+`;
+  write(
+    cli,
+    after
+      ? script + stall
+      : script.replace(/echo "api [^\n]+\n/, (line) => line + stall),
+    0o755,
+  );
+}
+
+export function assertReleased(f) {
+  const result = f.run([
+    '-c',
+    'exec 9<"$1"; "$2" -n 9',
+    'recheck',
+    path.join(f.root, 'run/install.lock'),
+    path.join(f.bin, 'flock'),
+  ]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.ok(fs.existsSync(f.apiState + '.child'));
+  assert.ok(!fs.existsSync(f.apiState + '.late'));
+  if (process.platform === 'linux') {
+    for (const suffix of ['.stalled', '.child']) {
+      const pid = Number(fs.readFileSync(f.apiState + suffix, 'utf8'));
+      assert.ok(Number.isSafeInteger(pid) && pid > 1);
+      try {
+        const stat = fs.readFileSync('/proc/' + pid + '/stat', 'utf8');
+        assert.match(stat.slice(stat.lastIndexOf(')') + 2), /^[ZX] /);
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+  }
 }
 
 // Only HTTP peers and the official CLI boundary are fixtures: install.sh and

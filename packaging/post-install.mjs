@@ -594,7 +594,11 @@ async function runWorker(job) {
       job,
       result === 0 ? 'READY' : 'FAILED',
       'activation',
-      result === 0 ? null : 'ACTIVATION_FAILED',
+      result === 0
+        ? null
+        : result === 124
+          ? 'API_COMMAND_TIMEOUT'
+          : 'ACTIVATION_FAILED',
     );
   }
 }

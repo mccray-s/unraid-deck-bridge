@@ -18,6 +18,9 @@ const productionUID = 0;
 const STOP_TIMEOUT_MS = 180000;
 const TASK_TIMEOUT_MS = 35000;
 const HEALTH_TIMEOUT_MS = 30000;
+const LOCK_WAIT_SECONDS = 15;
+const API_STOP_SECONDS = 60;
+const API_START_SECONDS = 120;
 const POLL_MS = 100;
 const name = 'unraid-deck-bridge';
 const base = '/boot/config/plugins/unraid-deck-bridge';
@@ -77,10 +80,20 @@ function erase(file) {
   fs.rmSync(file, { recursive: true, force: true });
   if (exists(file)) throw new Error('Removal left a remnant: ' + file);
 }
-function command(program, args) {
-  const result = spawnSync(program, args, { stdio: 'inherit' });
+// The standalone remover must work even if the runtime has already gone.
+// Match api-command.sh and keep the lifecycle lock out of the CLI group.
+function command(program, args, verifyStart = false) {
+  const limit = args[0] === 'stop' ? API_STOP_SECONDS : API_START_SECONDS;
+  const result = spawnSync('timeout', ['-s', 'KILL', String(limit),
+    '/bin/sh', '-c', '"$@" || exit 1', 'bridge-api', program, ...args], { stdio: 'inherit' });
   if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(program + ' failed: ' + result.status);
+  if (result.status === 124 || result.status === 137 || result.signal === 'SIGKILL') {
+    const message = 'unraid-api ' + args[0] + ' timed out after ' + limit + 's';
+    if (!verifyStart || args[0] !== 'start') throw Object.assign(new Error(message), { code: 'API_COMMAND_TIMEOUT' });
+    console.warn(message + '; checking the running API before removal');
+    return;
+  }
+  if (result.status !== 0) throw new Error('unraid-api ' + args[0] + ' failed: ' + (result.signal || result.status));
 }
 function atomic(file, bytes, mode) {
   safe(file);
@@ -315,6 +328,10 @@ async function health() {
   } while (true);
   throw new Error('Official GraphQL removal verification failed: ' + failure.message);
 }
+async function apiOnline() {
+  try { await queryAPI(); return true; }
+  catch (error) { return error.code === 'BRIDGE_PRESENT'; }
+}
 async function removeAPI() {
   const initial = [manifest, config].map(file => ({ file, value: metadata(file) }));
   if (!initial.some(({ file, value }) => hasBridge(file, value))) {
@@ -325,9 +342,7 @@ async function removeAPI() {
     catch (error) { if (error.code !== 'BRIDGE_PRESENT') throw error; }
   }
   const applied = [];
-  let stopped = false;
   try {
-    stopped = true;
     command('unraid-api', ['stop']);
     // Stop may flush unrelated configuration. Snapshot and edit the actual
     // stopped API files, not the earlier restart-decision snapshots.
@@ -349,7 +364,7 @@ async function removeAPI() {
       atomic(edit.file, JSON.stringify(edit.next, null, 2) + '\n', edit.mode);
       applied.push(edit);
     }
-    command('unraid-api', ['start']);
+    command('unraid-api', ['start'], true);
     await health();
   } catch (error) {
     const failures = [error];
@@ -376,8 +391,12 @@ async function removeAPI() {
         atomic(edit.file, JSON.stringify(value, null, 2) + '\n', edit.mode);
       } catch (restoreError) { failures.push(restoreError); }
     }
-    if (stopped) {
-      try { command('unraid-api', ['start']); } catch (restartError) { failures.push(restartError); }
+    // If stop timed out before any edits, a healthy API needs no restart.
+    if (error.code !== 'API_COMMAND_TIMEOUT' || applied.length || !(await apiOnline())) {
+      try { command('unraid-api', ['start']); }
+      catch (restartError) {
+        if (restartError.code !== 'API_COMMAND_TIMEOUT' || !(await apiOnline())) failures.push(restartError);
+      }
     }
     throw new AggregateError(failures, 'Bridge removal/API recovery failed; payload and recovery files retained: ' + failures.map(item => item.message).join('; '));
   }
@@ -455,9 +474,13 @@ async function main() {
   const lock = fs.openSync(run + '/install.lock', 'a', 0o600);
   try {
     const stdio = ['ignore', 'inherit', 'inherit', 'ignore', 'ignore', 'ignore', 'ignore', 'ignore', 'ignore', lock];
-    const result = spawnSync('flock', ['-n', '9'], { stdio });
+    const result = spawnSync('flock', ['-w', String(LOCK_WAIT_SECONDS), '9'], { stdio });
     if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error('Another Bridge lifecycle operation is running (busy)');
+    if (result.status !== 0) {
+      const message = 'Bridge is still busy after ' + LOCK_WAIT_SECONDS + 's. Check ' + base + '/logs/lifecycle.log before retrying.';
+      console.log(message);
+      throw new Error(message);
+    }
     function validLock() {
       safe(run + '/install.lock');
       const current = fs.lstatSync(run + '/install.lock');
