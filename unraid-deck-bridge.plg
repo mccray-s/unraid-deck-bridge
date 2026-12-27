@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<PLUGIN name="unraid-deck-bridge" author="mccray" version="2026.12.13a" min="6.12.0" icon="releases/2026.12.13a-82a459b0b8b2/assets/unraid-deck-bridge.png" pluginURL="https://raw.githubusercontent.com/mccray-s/unraid-deck-bridge/main/unraid-deck-bridge.plg" support="https://github.com/mccray-s/unraid-deck-bridge/issues" project="https://github.com/mccray-s/unraid-deck-bridge"><CHANGES>###2026.12.13a
+<PLUGIN name="unraid-deck-bridge" author="mccray" version="2026.12.27" min="6.12.0" icon="releases/2026.12.27-e73439edc372/assets/unraid-deck-bridge.png" pluginURL="https://raw.githubusercontent.com/mccray-s/unraid-deck-bridge/main/unraid-deck-bridge.plg" support="https://github.com/mccray-s/unraid-deck-bridge/issues" project="https://github.com/mccray-s/unraid-deck-bridge"><CHANGES>###2026.12.27
+- Fix: Resolve an issue that could prevent plugin updates or removal.
+- Fix: Improve container management compatibility with newer Docker Engine versions.
+
+###2026.12.13a
 - Fix: Clean up leftover removal hooks and prevent errors during plugin installation and updates.
 
 ###2026.12.13
@@ -43,11 +47,11 @@ if [ "$(uname -s)" != Linux ] || [ "$(uname -m)" != x86_64 ]; then
   exit 1
 fi
 [ -f /etc/unraid-version ] || { echo 'Bridge requires Unraid: /etc/unraid-version is missing' &gt;&amp;2; exit 1; }
-for dependency in node unraid-api tar sha256sum flock mktemp install curl mv; do
+for dependency in node unraid-api timeout tar sha256sum flock mktemp install curl mv; do
   command -v "$dependency" &gt;/dev/null || { echo "Bridge requires dependency: $dependency" &gt;&amp;2; exit 1; }
 done
 node -e 'if(process.arch!=="x64")process.exit(1)' || { echo 'Bridge requires Node x64 on Linux x86_64' &gt;&amp;2; exit 1; }
-node --input-type=module - '2026.12.13a' &lt;&lt;'BRIDGE_CAPTURE_PLG'
+node --input-type=module - '2026.12.27' &lt;&lt;'BRIDGE_CAPTURE_PLG'
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
@@ -232,8 +236,8 @@ try {
   process.exitCode = 1;
 }
 BRIDGE_CAPTURE_PLG
-</INLINE></FILE><FILE Name="/boot/config/plugins/unraid-deck-bridge/packages/2026.12.13a-82a459b0b8b2.tar.gz" Mode="0600"><URL>https://github.com/mccray-s/unraid-deck-bridge/releases/download/v2026.12.13a/unraid-deck-bridge-2026.12.13a-linux-amd64.tar.gz</URL><SHA256>82a459b0b8b296b0057f303fa569922078eff46cf39ef60933221e41a6a50d16</SHA256></FILE><FILE Run="/bin/bash"><INLINE>set -euo pipefail
-echo '82a459b0b8b296b0057f303fa569922078eff46cf39ef60933221e41a6a50d16  /boot/config/plugins/unraid-deck-bridge/packages/2026.12.13a-82a459b0b8b2.tar.gz' | sha256sum -c -
+</INLINE></FILE><FILE Name="/boot/config/plugins/unraid-deck-bridge/packages/2026.12.27-e73439edc372.tar.gz" Mode="0600"><URL>https://github.com/mccray-s/unraid-deck-bridge/releases/download/v2026.12.27/unraid-deck-bridge-2026.12.27-linux-amd64.tar.gz</URL><SHA256>e73439edc372aeed4a636afc1895b34ed91c49a55a53db62033b1297d621459e</SHA256></FILE><FILE Run="/bin/bash"><INLINE>set -euo pipefail
+echo 'e73439edc372aeed4a636afc1895b34ed91c49a55a53db62033b1297d621459e  /boot/config/plugins/unraid-deck-bridge/packages/2026.12.27-e73439edc372.tar.gz' | sha256sum -c -
 runtime=/usr/local/emhttp/plugins/unraid-deck-bridge
 node --input-type=module - &lt;&lt;'BRIDGE_PREPARE_LOCK'
 import fs from 'node:fs';
@@ -253,7 +257,7 @@ fs.mkdirSync(run, {recursive:true,mode:0o700});
 fs.chmodSync(run,0o700);
 BRIDGE_PREPARE_LOCK
 exec 9&gt;/var/run/unraid-deck-bridge/install.lock
-flock -n 9 || { echo 'Another Bridge lifecycle operation is running' &gt;&amp;2; exit 1; }
+flock -w 15 9 || { echo 'Bridge is still busy after 15s. Check /boot/config/plugins/unraid-deck-bridge/logs/lifecycle.log before retrying.'; exit 1; }
 node --input-type=module - &lt;&lt;'BRIDGE_PREPARE_LOCK'
 import fs from 'node:fs';
 const held=fs.fstatSync(9), file=fs.lstatSync('/var/run/unraid-deck-bridge/install.lock');
@@ -271,8 +275,8 @@ BRIDGE_PREPARE_LOCK
 mkdir -p "$runtime/releases"
 stage=$(mktemp -d "$runtime/releases/.staging-XXXXXX")
 trap 'if [ -d "$stage" ]; then rm -rf -- "$stage"; fi' EXIT
-tar -xzf '/boot/config/plugins/unraid-deck-bridge/packages/2026.12.13a-82a459b0b8b2.tar.gz' -C "$stage"
-bash "$stage/install.sh" "$stage" '2026.12.13a-82a459b0b8b2' '2026.12.13a'
+tar -xzf '/boot/config/plugins/unraid-deck-bridge/packages/2026.12.27-e73439edc372.tar.gz' -C "$stage"
+bash "$stage/install.sh" "$stage" '2026.12.27-e73439edc372' '2026.12.27'
 echo 'Package prepared; runtime/API activation pending native plugin registration.'
 </INLINE></FILE><FILE Run="/bin/bash" Method="remove"><INLINE>#!/bin/bash
 set -euo pipefail
@@ -294,6 +298,9 @@ const productionUID = 0;
 const STOP_TIMEOUT_MS = 180000;
 const TASK_TIMEOUT_MS = 35000;
 const HEALTH_TIMEOUT_MS = 30000;
+const LOCK_WAIT_SECONDS = 15;
+const API_STOP_SECONDS = 60;
+const API_START_SECONDS = 120;
 const POLL_MS = 100;
 const name = 'unraid-deck-bridge';
 const base = '/boot/config/plugins/unraid-deck-bridge';
@@ -353,10 +360,20 @@ function erase(file) {
   fs.rmSync(file, { recursive: true, force: true });
   if (exists(file)) throw new Error('Removal left a remnant: ' + file);
 }
-function command(program, args) {
-  const result = spawnSync(program, args, { stdio: 'inherit' });
+// The standalone remover must work even if the runtime has already gone.
+// Match api-command.sh and keep the lifecycle lock out of the CLI group.
+function command(program, args, verifyStart = false) {
+  const limit = args[0] === 'stop' ? API_STOP_SECONDS : API_START_SECONDS;
+  const result = spawnSync('timeout', ['-s', 'KILL', String(limit),
+    '/bin/sh', '-c', '"$@" || exit 1', 'bridge-api', program, ...args], { stdio: 'inherit' });
   if (result.error) throw result.error;
-  if (result.status !== 0) throw new Error(program + ' failed: ' + result.status);
+  if (result.status === 124 || result.status === 137 || result.signal === 'SIGKILL') {
+    const message = 'unraid-api ' + args[0] + ' timed out after ' + limit + 's';
+    if (!verifyStart || args[0] !== 'start') throw Object.assign(new Error(message), { code: 'API_COMMAND_TIMEOUT' });
+    console.warn(message + '; checking the running API before removal');
+    return;
+  }
+  if (result.status !== 0) throw new Error('unraid-api ' + args[0] + ' failed: ' + (result.signal || result.status));
 }
 function atomic(file, bytes, mode) {
   safe(file);
@@ -591,6 +608,10 @@ async function health() {
   } while (true);
   throw new Error('Official GraphQL removal verification failed: ' + failure.message);
 }
+async function apiOnline() {
+  try { await queryAPI(); return true; }
+  catch (error) { return error.code === 'BRIDGE_PRESENT'; }
+}
 async function removeAPI() {
   const initial = [manifest, config].map(file =&gt; ({ file, value: metadata(file) }));
   if (!initial.some(({ file, value }) =&gt; hasBridge(file, value))) {
@@ -601,9 +622,7 @@ async function removeAPI() {
     catch (error) { if (error.code !== 'BRIDGE_PRESENT') throw error; }
   }
   const applied = [];
-  let stopped = false;
   try {
-    stopped = true;
     command('unraid-api', ['stop']);
     // Stop may flush unrelated configuration. Snapshot and edit the actual
     // stopped API files, not the earlier restart-decision snapshots.
@@ -625,7 +644,7 @@ async function removeAPI() {
       atomic(edit.file, JSON.stringify(edit.next, null, 2) + '\n', edit.mode);
       applied.push(edit);
     }
-    command('unraid-api', ['start']);
+    command('unraid-api', ['start'], true);
     await health();
   } catch (error) {
     const failures = [error];
@@ -652,8 +671,12 @@ async function removeAPI() {
         atomic(edit.file, JSON.stringify(value, null, 2) + '\n', edit.mode);
       } catch (restoreError) { failures.push(restoreError); }
     }
-    if (stopped) {
-      try { command('unraid-api', ['start']); } catch (restartError) { failures.push(restartError); }
+    // If stop timed out before any edits, a healthy API needs no restart.
+    if (error.code !== 'API_COMMAND_TIMEOUT' || applied.length || !(await apiOnline())) {
+      try { command('unraid-api', ['start']); }
+      catch (restartError) {
+        if (restartError.code !== 'API_COMMAND_TIMEOUT' || !(await apiOnline())) failures.push(restartError);
+      }
     }
     throw new AggregateError(failures, 'Bridge removal/API recovery failed; payload and recovery files retained: ' + failures.map(item =&gt; item.message).join('; '));
   }
@@ -731,9 +754,13 @@ async function main() {
   const lock = fs.openSync(run + '/install.lock', 'a', 0o600);
   try {
     const stdio = ['ignore', 'inherit', 'inherit', 'ignore', 'ignore', 'ignore', 'ignore', 'ignore', 'ignore', lock];
-    const result = spawnSync('flock', ['-n', '9'], { stdio });
+    const result = spawnSync('flock', ['-w', String(LOCK_WAIT_SECONDS), '9'], { stdio });
     if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error('Another Bridge lifecycle operation is running (busy)');
+    if (result.status !== 0) {
+      const message = 'Bridge is still busy after ' + LOCK_WAIT_SECONDS + 's. Check ' + base + '/logs/lifecycle.log before retrying.';
+      console.log(message);
+      throw new Error(message);
+    }
     function validLock() {
       safe(run + '/install.lock');
       const current = fs.lstatSync(run + '/install.lock');

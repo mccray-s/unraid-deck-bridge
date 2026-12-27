@@ -1,3 +1,7 @@
+###2026.12.27
+- Fix: Resolve an issue that could prevent plugin updates or removal.
+- Fix: Improve container management compatibility with newer Docker Engine versions.
+
 ###2026.12.13a
 - Fix: Clean up leftover removal hooks and prevent errors during plugin installation and updates.
 
